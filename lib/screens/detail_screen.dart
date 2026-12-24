@@ -8,6 +8,10 @@ class DetailScreen extends StatefulWidget {
   final List<InstalledAddon> addons;
   final bool streamingMode;
   final AddonService addonService;
+  final WatchProgress? progress;
+  final bool isSaved;
+  final Future<void> Function(WatchProgress entry)? onSaveProgress;
+  final Future<void> Function()? onToggleWatchlist;
 
   const DetailScreen({
     super.key,
@@ -15,6 +19,10 @@ class DetailScreen extends StatefulWidget {
     required this.addons,
     required this.streamingMode,
     required this.addonService,
+    this.progress,
+    this.isSaved = false,
+    this.onSaveProgress,
+    this.onToggleWatchlist,
   });
 
   @override
@@ -23,12 +31,14 @@ class DetailScreen extends StatefulWidget {
 
 class _DetailScreenState extends State<DetailScreen> {
   bool _loadingSources = false;
+  late bool _saved;
   List<StreamSource> _sources = [];
   List<SubtitleSource> _subs = [];
 
   @override
   void initState() {
     super.initState();
+    _saved = widget.isSaved;
     _sources = [...widget.item.servers];
     _subs = [...widget.item.subtitles];
     _hydrate();
@@ -58,31 +68,72 @@ class _DetailScreenState extends State<DetailScreen> {
     setState(() => _loadingSources = false);
   }
 
-  void _openPlayer(int initialIndex) {
+  void _openPlayer(int initialIndex, {Duration? resumeAt}) {
     if (_sources.isEmpty) return;
+    final item = widget.item;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => PlayerScreen(
-          title: widget.item.title,
+          title: item.title,
           sources: _sources,
           subtitles: _subs,
           initialIndex: initialIndex,
+          initialPosition: resumeAt,
+          onProgressUpdate: widget.onSaveProgress == null
+              ? null
+              : (pos, dur) {
+                  widget.onSaveProgress!(
+                    WatchProgress(
+                      itemId: item.id,
+                      title: item.title,
+                      poster: item.poster,
+                      backdrop: item.backdrop,
+                      sourceLabel: item.sourceLabel,
+                      positionMs: pos.inMilliseconds,
+                      durationMs: dur.inMilliseconds,
+                      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+                      servers: _sources,
+                    ),
+                  );
+                },
         ),
       ),
     );
   }
 
+  String _fmtShort(int ms) {
+    final sec = (ms / 1000).round();
+    final m = sec ~/ 60;
+    final s = sec % 60;
+    return '$m:${s.toString().padLeft(2, "0")}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
+    final hasResume = widget.progress != null && widget.progress!.positionMs > 5000 && widget.progress!.fraction < 0.96;
+
     return Scaffold(
-      appBar: AppBar(title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      appBar: AppBar(
+        title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          if (widget.onToggleWatchlist != null)
+            IconButton(
+              tooltip: _saved ? 'Remove from Watchlist' : 'Save to Watchlist',
+              icon: Icon(_saved ? Icons.bookmark : Icons.bookmark_border, color: _saved ? const Color(0xFFE50914) : Colors.white),
+              onPressed: () async {
+                await widget.onToggleWatchlist!();
+                if (mounted) setState(() => _saved = !_saved);
+              },
+            ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Container(
-            height: 200,
+            height: 205,
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
@@ -96,9 +147,27 @@ class _DetailScreenState extends State<DetailScreen> {
           Text(item.title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
           const SizedBox(height: 6),
           Text(
-            [if (item.year != null) item.year!, item.quality, item.sourceLabel].join(' • '),
+            [if (item.year != null) item.year!, '★ ${item.rating}', item.quality, item.sourceLabel].join(' • '),
             style: const TextStyle(color: Colors.white60, fontSize: 13),
           ),
+          if (item.genres.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: item.genres
+                  .take(6)
+                  .map((g) => Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(g, style: const TextStyle(fontSize: 11, color: Colors.white70)),
+                      ))
+                  .toList(),
+            ),
+          ],
           if (item.synopsis.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(item.synopsis, style: const TextStyle(color: Colors.white70, height: 1.45)),
@@ -106,9 +175,12 @@ class _DetailScreenState extends State<DetailScreen> {
           const SizedBox(height: 16),
           if (_sources.isNotEmpty)
             FilledButton.icon(
-              onPressed: () => _openPlayer(0),
+              onPressed: () => _openPlayer(
+                0,
+                resumeAt: hasResume ? Duration(milliseconds: widget.progress!.positionMs) : null,
+              ),
               icon: const Icon(Icons.play_arrow),
-              label: const Text('Play in libmpv'),
+              label: Text(hasResume ? 'Resume (${_fmtShort(widget.progress!.positionMs)})' : 'Play in libmpv'),
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
             ),
           const SizedBox(height: 22),
@@ -129,7 +201,7 @@ class _DetailScreenState extends State<DetailScreen> {
                 border: Border.all(color: Colors.white12),
               ),
               child: const Text(
-                'No HTTPS sources found yet. Install a Stremio stream addon in the Addons tab.',
+                'No HTTPS stream returned for this title yet. Install a Stremio stream addon or open a playable Cloud/Direct link.',
                 style: TextStyle(color: Colors.white70),
               ),
             ),

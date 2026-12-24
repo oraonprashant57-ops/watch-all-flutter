@@ -71,6 +71,8 @@ class _RootShellState extends State<RootShell> {
   List<InstalledAddon> _addons = [];
   List<CloudRepository> _repositories = [];
   List<MediaItem> _addonItems = [];
+  List<WatchProgress> _progressList = [];
+  List<String> _watchlistIds = [];
 
   @override
   void initState() {
@@ -82,15 +84,35 @@ class _RootShellState extends State<RootShell> {
     final mode = await _storage.loadStreamingMode();
     final addons = await _storage.loadAddons();
     final repos = await _storage.loadRepos();
+    final progress = await _storage.loadProgress();
+    final watchlist = await _storage.loadWatchlistIds();
     if (!mounted) return;
     setState(() {
       _streamingMode = mode;
       _addons = addons;
       _repositories = repos;
+      _progressList = progress;
+      _watchlistIds = watchlist;
     });
     if (addons.isNotEmpty || repos.isNotEmpty) {
       await _syncAllAddons();
     }
+  }
+
+  Future<void> _saveProgress(WatchProgress entry) async {
+    await _storage.saveProgress(entry);
+    final fresh = await _storage.loadProgress();
+    if (!mounted) return;
+    setState(() => _progressList = fresh);
+  }
+
+  Future<void> _toggleWatchlist(String itemId) async {
+    final next = _watchlistIds.contains(itemId)
+        ? _watchlistIds.where((id) => id != itemId).toList()
+        : [itemId, ..._watchlistIds];
+    await _storage.saveWatchlistIds(next);
+    if (!mounted) return;
+    setState(() => _watchlistIds = next);
   }
 
   Future<void> _syncAllAddons() async {
@@ -98,7 +120,6 @@ class _RootShellState extends State<RootShell> {
     setState(() => _syncing = true);
     final items = <MediaItem>[];
 
-    // 1. Sync Stremio / direct manifest.json addons
     for (final addon in _addons.where((a) => a.enabled)) {
       try {
         if (addon.isLocal && addon.rawJson != null) {
@@ -116,7 +137,6 @@ class _RootShellState extends State<RootShell> {
       } catch (_) {}
     }
 
-    // 2. Sync installed JSON provider plugins from enabled Cloud Repositories
     for (final repo in _repositories.where((r) => r.enabled)) {
       for (final plugin in repo.plugins.where((p) => p.installed && p.isJsonProvider)) {
         try {
@@ -147,7 +167,7 @@ class _RootShellState extends State<RootShell> {
     if (!mounted) return;
     setState(() {
       _addons = filtered;
-      _addonItems = [...items, ..._addonItems.where((i) => i.sourceLabel != addon.name)];
+      _addonItems = [...items, ..._addonItems.where((i) => !i.sourceLabel.startsWith(addon.name))];
     });
   }
 
@@ -184,7 +204,7 @@ class _RootShellState extends State<RootShell> {
     if (!mounted) return;
     setState(() {
       _addons = next;
-      _addonItems = _addonItems.where((i) => i.sourceLabel != target.name).toList();
+      _addonItems = _addonItems.where((i) => !i.sourceLabel.startsWith(target.name)).toList();
     });
   }
 
@@ -271,14 +291,24 @@ class _RootShellState extends State<RootShell> {
         demoItems: AddonService.builtInDemos,
         addonItems: _addonItems,
         addons: _addons,
+        progressList: _progressList,
+        watchlistIds: _watchlistIds,
         streamingMode: _streamingMode,
+        syncingAddons: _syncing,
         addonService: _addonService,
         onOpenAddons: () => setState(() => _tabIndex = 2),
+        onSyncAddons: _syncAllAddons,
+        onSaveProgress: _saveProgress,
+        onToggleWatchlist: _toggleWatchlist,
       ),
       CloudScreen(
         addonService: _addonService,
         addons: _addons,
+        progressList: _progressList,
+        watchlistIds: _watchlistIds,
         streamingMode: _streamingMode,
+        onSaveProgress: _saveProgress,
+        onToggleWatchlist: _toggleWatchlist,
       ),
       AddonsScreen(
         addons: _addons,

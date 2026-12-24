@@ -3,6 +3,15 @@ import 'package:http/http.dart' as http;
 import '../models/models.dart';
 
 class AddonService {
+  static const Map<String, String> _headers = {
+    'User-Agent': 'WatchAll/2.0 (Android; Flutter)',
+    'Accept': 'application/json',
+  };
+
+  Future<http.Response> _get(String url, {Duration timeout = const Duration(seconds: 12)}) {
+    return http.get(Uri.parse(url), headers: _headers).timeout(timeout);
+  }
+
   static final List<MediaItem> builtInDemos = [
     MediaItem(
       id: 'demo-tears-of-steel',
@@ -37,7 +46,7 @@ class AddonService {
       year: '2010',
       rating: '8.9',
       quality: '1080p',
-      genres: ['Fantasy', 'Adventure'],
+      genres: ['Fantasy', 'Adventure', 'Animation'],
       cast: ['Halina Reijn', 'Thom Hoffman'],
       synopsis:
           'A lone warrior treks across frozen peaks and desert ruins searching for her missing baby dragon, Scales.',
@@ -76,6 +85,25 @@ class AddonService {
         ),
       ],
     ),
+    MediaItem(
+      id: 'demo-elephants-dream',
+      title: 'Elephants Dream',
+      year: '2006',
+      rating: '7.8',
+      quality: '720p',
+      genres: ['Sci-Fi', 'Animation', 'Drama'],
+      synopsis:
+          'Inside a colossal mechanical world, two travelers clash over whether the labyrinth around them is salvation or illusion.',
+      sourceLabel: 'Open Cinema',
+      servers: [
+        StreamSource(
+          name: 'Cloud MP4 (720p)',
+          url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+          quality: '720p',
+          addonName: 'Open Cinema',
+        ),
+      ],
+    ),
   ];
 
   static String normalizeAddonUrl(String raw) {
@@ -88,12 +116,97 @@ class AddonService {
 
   static String normalizeRepoUrl(String raw) {
     var url = raw.trim();
-    // Auto-convert GitHub web blob URLs to raw.githubusercontent.com
     final ghBlob = RegExp(r'^https?://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$', caseSensitive: false).firstMatch(url);
     if (ghBlob != null) {
       url = 'https://raw.githubusercontent.com/${ghBlob.group(1)}/${ghBlob.group(2)}/${ghBlob.group(3)}/${ghBlob.group(4)}';
     }
     return url;
+  }
+
+  /// Fetch Trending / Popular Anime metadata from official AniList GraphQL API (legal, public).
+  Future<List<MediaItem>> fetchAniListTrending({String query = '', int perPage = 16}) async {
+    final q = query.trim();
+    final gql = q.isEmpty
+        ? '''
+query {
+  Page(page: 1, perPage: $perPage) {
+    media(type: ANIME, sort: TRENDING_DESC) {
+      id
+      title { english romaji }
+      seasonYear
+      averageScore
+      description(asHtml: false)
+      genres
+      coverImage { large extraLarge }
+      bannerImage
+      episodes
+    }
+  }
+}'''
+        : '''
+query (\$search: String) {
+  Page(page: 1, perPage: $perPage) {
+    media(type: ANIME, search: \$search, sort: POPULARITY_DESC) {
+      id
+      title { english romaji }
+      seasonYear
+      averageScore
+      description(asHtml: false)
+      genres
+      coverImage { large extraLarge }
+      bannerImage
+      episodes
+    }
+  }
+}''';
+
+    final res = await http
+        .post(
+          Uri.parse('https://graphql.anilist.co'),
+          headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'WatchAll/2.0'},
+          body: jsonEncode({'query': gql, if (q.isNotEmpty) 'variables': {'search': q}}),
+        )
+        .timeout(const Duration(seconds: 12));
+
+    if (res.statusCode != 200) throw Exception('AniList HTTP ${res.statusCode}');
+    final data = jsonDecode(res.body);
+    final list = (data is Map && data['data'] is Map && data['data']['Page'] is Map && data['data']['Page']['media'] is List)
+        ? data['data']['Page']['media'] as List
+        : const [];
+
+    return list.whereType<Map<String, dynamic>>().map((m) {
+      final tMap = m['title'] is Map ? m['title'] as Map : const {};
+      final title = ((tMap['english'] ?? '').toString().trim().isNotEmpty
+              ? tMap['english']
+              : (tMap['romaji'] ?? 'Anime'))
+          .toString();
+      final score = int.tryParse('${m['averageScore'] ?? 0}') ?? 0;
+      final desc = (m['description'] ?? '')
+          .toString()
+          .replaceAll(RegExp(r'<[^>]+>'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final cover = m['coverImage'] is Map ? m['coverImage'] as Map : const {};
+      final poster = (cover['extraLarge'] ?? cover['large'] ?? '').toString();
+      final backdrop = (m['bannerImage'] ?? poster).toString();
+      final genres = m['genres'] is List
+          ? (m['genres'] as List).map((e) => e.toString()).toList()
+          : const ['Anime'];
+
+      return MediaItem(
+        id: 'anilist-${m['id']}',
+        type: 'series',
+        title: title,
+        year: m['seasonYear']?.toString(),
+        rating: score > 0 ? (score / 10).toStringAsFixed(1) : '8.0',
+        quality: m['episodes'] != null ? '${m['episodes']} EPS' : 'ANIME',
+        genres: ['Anime', ...genres.where((g) => g != 'Anime')],
+        synopsis: desc.length > 320 ? '${desc.substring(0, 320)}...' : desc,
+        poster: poster,
+        backdrop: backdrop,
+        sourceLabel: 'AniList',
+      );
+    }).toList();
   }
 
   /// Fetch & parse a CloudStream 3 `repo.json` (with `pluginLists`) or a JSON provider repo (`providers`).
@@ -102,7 +215,7 @@ class AddonService {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       throw Exception('Enter a valid https:// repo.json URL');
     }
-    final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 15));
+    final res = await _get(url, timeout: const Duration(seconds: 15));
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('HTTP ${res.statusCode}');
     }
@@ -113,7 +226,6 @@ class AddonService {
   Future<CloudRepository> parseCloudRepository(dynamic decoded, {required String sourceUrl}) async {
     final now = DateTime.now().toIso8601String();
 
-    // Direct plugins.json array
     if (decoded is List) {
       final plugins = decoded
           .whereType<Map<String, dynamic>>()
@@ -141,7 +253,6 @@ class AddonService {
     final desc = (decoded['description'] ?? '').toString().trim();
     final manifestVersion = int.tryParse('${decoded['manifestVersion'] ?? decoded['MANIFEST_VERSION'] ?? 1}') ?? 1;
 
-    // CloudStream 3 repo.json format: { name, description, manifestVersion, pluginLists: [...] }
     if (decoded['pluginLists'] is List) {
       final lists = (decoded['pluginLists'] as List)
           .map((e) => normalizeRepoUrl(e.toString()))
@@ -152,7 +263,7 @@ class AddonService {
       String? fetchErr;
       for (final listUrl in lists) {
         try {
-          final lRes = await http.get(Uri.parse(listUrl)).timeout(const Duration(seconds: 15));
+          final lRes = await _get(listUrl, timeout: const Duration(seconds: 15));
           if (lRes.statusCode >= 200 && lRes.statusCode < 300) {
             final lJson = jsonDecode(lRes.body);
             if (lJson is List) {
@@ -182,7 +293,6 @@ class AddonService {
       );
     }
 
-    // Watch all / MirrorFlix JSON provider repo: { name, providers: [...] }
     if (decoded['providers'] is List) {
       final plugins = (decoded['providers'] as List)
           .whereType<Map<String, dynamic>>()
@@ -217,10 +327,9 @@ class AddonService {
     throw Exception('repo.json me "pluginLists" ya "providers" nahi mila');
   }
 
-  /// Fetch items from a JSON provider plugin's `catalogUrl`
   Future<List<MediaItem>> fetchJsonProviderCatalog(RepoPlugin plugin) async {
     if (!plugin.url.startsWith('http://') && !plugin.url.startsWith('https://')) return [];
-    final res = await http.get(Uri.parse(plugin.url)).timeout(const Duration(seconds: 15));
+    final res = await _get(plugin.url, timeout: const Duration(seconds: 15));
     if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
     final data = jsonDecode(res.body);
     final list = data is List
@@ -240,7 +349,7 @@ class AddonService {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       throw Exception('Enter a valid https:// or stremio:// URL');
     }
-    final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 15));
+    final res = await _get(url, timeout: const Duration(seconds: 15));
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('HTTP ${res.statusCode}');
     }
@@ -297,7 +406,6 @@ class AddonService {
     final name = (decoded['name'] ?? 'Custom Addon').toString().trim();
     final desc = (decoded['description'] ?? '').toString().trim();
 
-    // 1. Stremio Addon manifest.json
     final isStremio = decoded['id'] is String &&
         decoded['name'] is String &&
         (decoded['resources'] is List || decoded['catalogs'] is List) &&
@@ -310,9 +418,18 @@ class AddonService {
           .map((r) => r is String ? r : (r is Map ? r['name']?.toString() ?? '' : ''))
           .where((e) => e.isNotEmpty)
           .toSet();
-      if (decoded['catalogs'] is List && (decoded['catalogs'] as List).isNotEmpty) {
-        resources.add('catalog');
+      final catalogRefs = <AddonCatalogRef>[];
+      if (decoded['catalogs'] is List) {
+        for (final c in (decoded['catalogs'] as List).whereType<Map<String, dynamic>>()) {
+          final cid = (c['id'] ?? '').toString();
+          if (cid.isEmpty) continue;
+          final ctype = (c['type'] ?? 'movie').toString();
+          final cname = (c['name'] ?? '$cid ($ctype)').toString();
+          catalogRefs.add(AddonCatalogRef(type: ctype, id: cid, name: cname));
+        }
+        if (catalogRefs.isNotEmpty) resources.add('catalog');
       }
+
       final addon = InstalledAddon(
         id: 'stremio-${decoded['id']}',
         name: name,
@@ -320,15 +437,15 @@ class AddonService {
         kind: 'STREMIO',
         description: desc,
         capabilities: resources.toList(),
+        catalogs: catalogRefs,
         isLocal: isLocal,
         rawJson: isLocal ? rawText : null,
       );
 
-      final items = await fetchStremioCatalog(addon, decoded);
+      final items = await fetchStremioCatalog(addon);
       return (addon, items);
     }
 
-    // 2. CloudStream repo.json
     if (decoded['pluginLists'] is List) {
       return (
         InstalledAddon(
@@ -345,7 +462,6 @@ class AddonService {
       );
     }
 
-    // 3. Direct manifest.json catalog
     final rawList = decoded['items'] ?? decoded['movies'] ?? decoded['catalog'] ?? decoded['videos'];
     if (rawList is List) {
       final items = rawList
@@ -407,17 +523,13 @@ class AddonService {
     );
   }
 
-  Future<List<MediaItem>> fetchStremioCatalog(InstalledAddon addon, Map<String, dynamic> manifest) async {
-    if (addon.baseUrl.isEmpty || manifest['catalogs'] is! List) return [];
+  Future<List<MediaItem>> fetchStremioCatalog(InstalledAddon addon) async {
+    if (addon.baseUrl.isEmpty || addon.catalogs.isEmpty) return [];
     final out = <MediaItem>[];
-    final catalogs = (manifest['catalogs'] as List).whereType<Map<String, dynamic>>().take(2);
-    for (final cat in catalogs) {
-      final type = (cat['type'] ?? 'movie').toString();
-      final id = (cat['id'] ?? '').toString();
-      if (id.isEmpty) continue;
+    for (final cat in addon.catalogs.take(3)) {
       try {
-        final url = '${addon.baseUrl}/catalog/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}.json';
-        final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
+        final url = '${addon.baseUrl}/catalog/${Uri.encodeComponent(cat.type)}/${Uri.encodeComponent(cat.id)}.json';
+        final res = await _get(url, timeout: const Duration(seconds: 12));
         if (res.statusCode != 200) continue;
         final data = jsonDecode(res.body);
         final metas = (data is Map && data['metas'] is List) ? (data['metas'] as List).take(20) : const [];
@@ -425,23 +537,70 @@ class AddonService {
           final mid = (m['id'] ?? '').toString();
           final mname = (m['name'] ?? '').toString();
           if (mid.isEmpty || mname.isEmpty) continue;
+          final rawType = (m['type'] ?? cat.type).toString();
           out.add(MediaItem(
             id: '${addon.id}-$mid',
             stremioId: mid,
             title: mname,
-            type: (m['type'] ?? type).toString() == 'series' ? 'series' : 'movie',
+            type: rawType == 'series' ? 'series' : 'movie',
             year: (m['releaseInfo'] ?? m['year'])?.toString(),
             rating: (m['imdbRating'] ?? '8.0').toString(),
-            quality: 'ADDON',
+            quality: rawType == 'series' ? 'SERIES' : 'MOVIE',
             synopsis: (m['description'] ?? '').toString(),
             poster: (m['poster'] ?? '').toString(),
             backdrop: (m['background'] ?? m['poster'] ?? '').toString(),
-            genres: m['genres'] is List ? (m['genres'] as List).map((e) => e.toString()).toList() : const [],
-            sourceLabel: addon.name,
+            genres: m['genres'] is List ? (m['genres'] as List).map((e) => e.toString()).toList() : [cat.name],
+            sourceLabel: '${addon.name} • ${cat.name}',
           ));
         }
       } catch (_) {}
     }
+    return out;
+  }
+
+  /// Live search across ALL enabled Stremio catalog addons (`/catalog/{type}/{id}/search={query}.json`).
+  Future<List<MediaItem>> searchStremioAddons(String query, List<InstalledAddon> addons) async {
+    final q = query.trim();
+    if (q.isEmpty) return [];
+    final out = <MediaItem>[];
+    final seen = <String>{};
+
+    final active = addons.where((a) => a.enabled && a.hasCatalog && a.baseUrl.isNotEmpty);
+    await Future.wait(active.expand((addon) {
+      return addon.catalogs.take(2).map((cat) async {
+        try {
+          final url =
+              '${addon.baseUrl}/catalog/${Uri.encodeComponent(cat.type)}/${Uri.encodeComponent(cat.id)}/search=${Uri.encodeComponent(q)}.json';
+          final res = await _get(url, timeout: const Duration(seconds: 10));
+          if (res.statusCode != 200) return;
+          final data = jsonDecode(res.body);
+          final metas = (data is Map && data['metas'] is List) ? (data['metas'] as List).take(16) : const [];
+          for (final m in metas.whereType<Map<String, dynamic>>()) {
+            final mid = (m['id'] ?? '').toString();
+            final mname = (m['name'] ?? '').toString();
+            if (mid.isEmpty || mname.isEmpty) continue;
+            final key = '${addon.id}-$mid';
+            if (!seen.add(key)) continue;
+            final rawType = (m['type'] ?? cat.type).toString();
+            out.add(MediaItem(
+              id: key,
+              stremioId: mid,
+              title: mname,
+              type: rawType == 'series' ? 'series' : 'movie',
+              year: (m['releaseInfo'] ?? m['year'])?.toString(),
+              rating: (m['imdbRating'] ?? '8.0').toString(),
+              quality: 'ADDON',
+              synopsis: (m['description'] ?? '').toString(),
+              poster: (m['poster'] ?? '').toString(),
+              backdrop: (m['background'] ?? m['poster'] ?? '').toString(),
+              genres: m['genres'] is List ? (m['genres'] as List).map((e) => e.toString()).toList() : const [],
+              sourceLabel: addon.name,
+            ));
+          }
+        } catch (_) {}
+      });
+    }));
+
     return out;
   }
 
@@ -452,7 +611,7 @@ class AddonService {
     for (final addon in metaAddons) {
       try {
         final url = '${addon.baseUrl}/meta/${Uri.encodeComponent(item.type)}/${Uri.encodeComponent(sid)}.json';
-        final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
+        final res = await _get(url, timeout: const Duration(seconds: 10));
         if (res.statusCode != 200) continue;
         final data = jsonDecode(res.body);
         final meta = data is Map ? data['meta'] : null;
@@ -493,7 +652,7 @@ class AddonService {
       ...streamAddons.map((addon) async {
         try {
           final url = '${addon.baseUrl}/stream/${Uri.encodeComponent(type)}/${Uri.encodeComponent(stremioId)}.json';
-          final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 12));
+          final res = await _get(url, timeout: const Duration(seconds: 12));
           if (res.statusCode != 200) return;
           final data = jsonDecode(res.body);
           final list = (data is Map && data['streams'] is List) ? data['streams'] as List : const [];
@@ -508,7 +667,7 @@ class AddonService {
       ...subAddons.map((addon) async {
         try {
           final url = '${addon.baseUrl}/subtitles/${Uri.encodeComponent(type)}/${Uri.encodeComponent(stremioId)}.json';
-          final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
+          final res = await _get(url, timeout: const Duration(seconds: 10));
           if (res.statusCode != 200) return;
           final data = jsonDecode(res.body);
           final list = (data is Map && data['subtitles'] is List) ? data['subtitles'] as List : const [];
@@ -529,20 +688,38 @@ class AddonService {
     return (streams, subs);
   }
 
-  /// Internet Archive public-domain HTTPS catalog (zero self-hosting).
-  Future<List<MediaItem>> fetchArchiveMovies({String query = ''}) async {
+  /// Internet Archive public-domain HTTPS catalog (supports specific collections & live search).
+  Future<List<MediaItem>> fetchArchiveMovies({
+    String query = '',
+    String collection = '',
+    int rows = 20,
+  }) async {
     final q = query.trim();
+    final colClause = collection.isNotEmpty
+        ? 'collection:($collection)'
+        : '(collection:(feature_films) OR collection:(opensource_movies) OR collection:(SciFi_Horror) OR collection:(documentary))';
     final lucene = q.isEmpty
-        ? 'mediatype:(movies) AND (collection:(feature_films) OR collection:(opensource_movies))'
-        : 'mediatype:(movies) AND (collection:(feature_films) OR collection:(opensource_movies) OR collection:(SciFi_Horror) OR collection:(documentary)) AND ($q)';
+        ? 'mediatype:(movies) AND $colClause'
+        : 'mediatype:(movies) AND $colClause AND ($q)';
+
     final url =
-        'https://archive.org/advancedsearch.php?q=${Uri.encodeQueryComponent(lucene)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&sort[]=downloads+desc&rows=24&page=1&output=json';
-    final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 15));
+        'https://archive.org/advancedsearch.php?q=${Uri.encodeQueryComponent(lucene)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&fl[]=subject&sort[]=downloads+desc&rows=$rows&page=1&output=json';
+    final res = await _get(url, timeout: const Duration(seconds: 15));
     if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
     final data = jsonDecode(res.body);
     final docs = (data is Map && data['response'] is Map && data['response']['docs'] is List)
         ? data['response']['docs'] as List
         : const [];
+
+    final label = switch (collection) {
+      'feature_films' => 'Feature Films',
+      'SciFi_Horror' => 'Sci-Fi & Horror',
+      'opensource_movies' => 'Open Source',
+      'documentary' => 'Documentary',
+      'animationandcartoons' => 'Animation',
+      _ => 'HTTPS Cloud',
+    };
+
     return docs.whereType<Map<String, dynamic>>().map((d) {
       final id = (d['identifier'] ?? '').toString();
       final titleRaw = d['title'];
@@ -552,17 +729,23 @@ class AddonService {
           .replaceAll(RegExp(r'<[^>]+>'), ' ')
           .replaceAll(RegExp(r'\s+'), ' ')
           .trim();
+      final subj = d['subject'];
+      final genres = <String>[
+        label,
+        if (subj is List) ...subj.take(2).map((e) => e.toString())
+        else if (subj is String && subj.isNotEmpty) subj,
+      ];
       return MediaItem(
         id: 'ia-$id',
         archiveId: id,
         title: title,
         year: d['year']?.toString(),
         quality: 'ALL',
-        genres: const ['Public Domain', 'HTTPS'],
+        genres: genres,
         synopsis: desc.length > 300 ? '${desc.substring(0, 300)}...' : desc,
         poster: 'https://archive.org/services/img/${Uri.encodeComponent(id)}',
         backdrop: 'https://archive.org/services/img/${Uri.encodeComponent(id)}',
-        sourceLabel: 'Internet Archive',
+        sourceLabel: label,
       );
     }).toList();
   }
@@ -570,7 +753,7 @@ class AddonService {
   Future<void> hydrateArchiveItem(MediaItem item) async {
     final id = item.archiveId;
     if (id == null || item.servers.isNotEmpty) return;
-    final res = await http.get(Uri.parse('https://archive.org/metadata/${Uri.encodeComponent(id)}')).timeout(const Duration(seconds: 15));
+    final res = await _get('https://archive.org/metadata/${Uri.encodeComponent(id)}', timeout: const Duration(seconds: 15));
     if (res.statusCode != 200) return;
     final data = jsonDecode(res.body);
     final files = (data is Map && data['files'] is List) ? data['files'] as List : const [];

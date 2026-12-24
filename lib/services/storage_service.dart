@@ -7,6 +7,8 @@ class StorageService {
   static const _kRepos = 'watch_all_cloud_repos_v1';
   static const _kStreamingMode = 'watch_all_streaming_mode_v1';
   static const _kDirectHistory = 'watch_all_direct_history_v1';
+  static const _kProgress = 'watch_all_progress_v1';
+  static const _kWatchlist = 'watch_all_watchlist_v1';
 
   Future<List<CloudRepository>> loadRepos() async {
     final prefs = await SharedPreferences.getInstance();
@@ -69,5 +71,40 @@ class StorageService {
     list.insert(0, url);
     if (list.length > 12) list.removeRange(12, list.length);
     await prefs.setStringList(_kDirectHistory, list);
+  }
+
+  Future<List<WatchProgress>> loadProgress() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kProgress);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(WatchProgress.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveProgress(WatchProgress entry) async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = (await loadProgress()).where((e) => e.itemId != entry.itemId).toList();
+    if (entry.durationMs > 0 && entry.positionMs > 3000 && entry.fraction < 0.96) {
+      list.insert(0, entry);
+      if (list.length > 20) list.removeRange(20, list.length);
+    }
+    await prefs.setString(_kProgress, jsonEncode(list.map((e) => e.toJson()).toList()));
+  }
+
+  Future<List<String>> loadWatchlistIds() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_kWatchlist) ?? [];
+  }
+
+  Future<void> saveWatchlistIds(List<String> ids) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kWatchlist, ids);
   }
 }

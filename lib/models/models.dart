@@ -123,6 +123,82 @@ class MediaItem {
   bool get isSeries => type == 'series';
 }
 
+class AddonCatalogRef {
+  final String type;
+  final String id;
+  final String name;
+
+  const AddonCatalogRef({
+    required this.type,
+    required this.id,
+    required this.name,
+  });
+
+  Map<String, dynamic> toJson() => {'type': type, 'id': id, 'name': name};
+
+  factory AddonCatalogRef.fromJson(Map<String, dynamic> json) => AddonCatalogRef(
+        type: (json['type'] ?? 'movie').toString(),
+        id: (json['id'] ?? '').toString(),
+        name: (json['name'] ?? json['id'] ?? 'Catalog').toString(),
+      );
+}
+
+class WatchProgress {
+  final String itemId;
+  final String title;
+  final String poster;
+  final String backdrop;
+  final String sourceLabel;
+  final int positionMs;
+  final int durationMs;
+  final int updatedAtMs;
+  final List<StreamSource> servers;
+
+  const WatchProgress({
+    required this.itemId,
+    required this.title,
+    this.poster = '',
+    this.backdrop = '',
+    this.sourceLabel = 'Watch all',
+    required this.positionMs,
+    required this.durationMs,
+    required this.updatedAtMs,
+    this.servers = const [],
+  });
+
+  double get fraction => durationMs > 0 ? (positionMs / durationMs).clamp(0.0, 1.0) : 0.0;
+
+  Map<String, dynamic> toJson() => {
+        'itemId': itemId,
+        'title': title,
+        'poster': poster,
+        'backdrop': backdrop,
+        'sourceLabel': sourceLabel,
+        'positionMs': positionMs,
+        'durationMs': durationMs,
+        'updatedAtMs': updatedAtMs,
+        'servers': servers.map((s) => s.toJson()).toList(),
+      };
+
+  factory WatchProgress.fromJson(Map<String, dynamic> json) => WatchProgress(
+        itemId: (json['itemId'] ?? '').toString(),
+        title: (json['title'] ?? 'Video').toString(),
+        poster: (json['poster'] ?? '').toString(),
+        backdrop: (json['backdrop'] ?? '').toString(),
+        sourceLabel: (json['sourceLabel'] ?? 'Watch all').toString(),
+        positionMs: int.tryParse('${json['positionMs'] ?? 0}') ?? 0,
+        durationMs: int.tryParse('${json['durationMs'] ?? 0}') ?? 0,
+        updatedAtMs: int.tryParse('${json['updatedAtMs'] ?? 0}') ?? 0,
+        servers: json['servers'] is List
+            ? (json['servers'] as List)
+                .whereType<Map<String, dynamic>>()
+                .map((s) => StreamSource.fromJson(s))
+                .where((s) => s.url.isNotEmpty)
+                .toList()
+            : const [],
+      );
+}
+
 class InstalledAddon {
   final String id;
   final String name;
@@ -130,6 +206,7 @@ class InstalledAddon {
   final String kind; // 'STREMIO' | 'MANIFEST' | 'REPO' | 'CS3'
   final String description;
   final List<String> capabilities;
+  final List<AddonCatalogRef> catalogs;
   final bool enabled;
   final bool isLocal;
   final String? rawJson;
@@ -141,6 +218,7 @@ class InstalledAddon {
     required this.kind,
     this.description = '',
     this.capabilities = const [],
+    this.catalogs = const [],
     this.enabled = true,
     this.isLocal = false,
     this.rawJson,
@@ -154,13 +232,14 @@ class InstalledAddon {
   String get baseUrl =>
       url.startsWith('http') ? url.replaceFirst(RegExp(r'/manifest\.json(\?.*)?$', caseSensitive: false), '').replaceAll(RegExp(r'/+$'), '') : '';
 
-  InstalledAddon copyWith({bool? enabled}) => InstalledAddon(
+  InstalledAddon copyWith({bool? enabled, List<AddonCatalogRef>? catalogs}) => InstalledAddon(
         id: id,
         name: name,
         url: url,
         kind: kind,
         description: description,
         capabilities: capabilities,
+        catalogs: catalogs ?? this.catalogs,
         enabled: enabled ?? this.enabled,
         isLocal: isLocal,
         rawJson: rawJson,
@@ -173,6 +252,7 @@ class InstalledAddon {
         'kind': kind,
         'description': description,
         'capabilities': capabilities,
+        'catalogs': catalogs.map((c) => c.toJson()).toList(),
         'enabled': enabled,
         'isLocal': isLocal,
         'rawJson': rawJson,
@@ -186,6 +266,12 @@ class InstalledAddon {
         description: (json['description'] ?? '').toString(),
         capabilities: (json['capabilities'] is List)
             ? (json['capabilities'] as List).map((e) => e.toString()).toList()
+            : const [],
+        catalogs: (json['catalogs'] is List)
+            ? (json['catalogs'] as List)
+                .whereType<Map<String, dynamic>>()
+                .map(AddonCatalogRef.fromJson)
+                .toList()
             : const [],
         enabled: json['enabled'] != false,
         isLocal: json['isLocal'] == true,

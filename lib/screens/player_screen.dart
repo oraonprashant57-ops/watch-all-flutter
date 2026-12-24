@@ -10,6 +10,8 @@ class PlayerScreen extends StatefulWidget {
   final List<StreamSource> sources;
   final List<SubtitleSource> subtitles;
   final int initialIndex;
+  final Duration? initialPosition;
+  final void Function(Duration position, Duration duration)? onProgressUpdate;
 
   const PlayerScreen({
     super.key,
@@ -17,6 +19,8 @@ class PlayerScreen extends StatefulWidget {
     required this.sources,
     this.subtitles = const [],
     this.initialIndex = 0,
+    this.initialPosition,
+    this.onProgressUpdate,
   });
 
   @override
@@ -42,6 +46,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _completed = false;
   bool _exiting = false;
   String? _errorMsg;
+  int _lastProgressSaveMs = 0;
 
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -89,7 +94,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _tuneNativeMpv();
     _bindStreams();
     _applyOrientation(landscape: true);
-    _openSource(_sourceIdx);
+    _openSource(_sourceIdx, resumeAt: widget.initialPosition);
     _scheduleAutoHide();
   }
 
@@ -136,6 +141,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _subs.add(_player.stream.position.listen((v) {
       if (!mounted || _isDragging) return;
       setState(() => _position = v);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (widget.onProgressUpdate != null && _duration.inSeconds > 0 && now - _lastProgressSaveMs > 5000) {
+        _lastProgressSaveMs = now;
+        widget.onProgressUpdate!(v, _duration);
+      }
     }));
 
     _subs.add(_player.stream.duration.listen((v) {
@@ -216,6 +226,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _exiting = true;
     _hideTimer?.cancel();
     try {
+      if (widget.onProgressUpdate != null && _duration.inSeconds > 0) {
+        widget.onProgressUpdate!(_position, _duration);
+      }
       await _player.pause();
     } catch (_) {}
     await _restoreSystemUi();

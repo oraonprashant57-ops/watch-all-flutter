@@ -184,22 +184,27 @@ class _RootShellState extends State<RootShell> {
     setState(() => _streamingMode = next);
   }
 
-  Future<void> _installAddonUrl(String url) async {
+  Future<String> _installAddonUrl(String url) async {
     final (addon, items) = await _addonService.installFromUrl(url);
     final filtered = _addons.where((a) => a.url != addon.url).toList()..insert(0, addon);
-    final merged = [...items, ..._addonItems.where((i) => !i.sourceLabel.startsWith(addon.name))];
+    final merged = [...items, ..._addonItems.where((i) => i.addonId != addon.id)];
     await Future.wait([
       _storage.saveAddons(filtered),
       _storage.saveCachedAddonItems(merged),
     ]);
-    if (!mounted) return;
-    setState(() {
-      _addons = filtered;
-      _addonItems = merged;
-      // Switch to Home automatically when user installs a catalog addon!
-      if (items.isNotEmpty) _tabIndex = 0;
-    });
+    if (mounted) {
+      setState(() {
+        _addons = filtered;
+        _addonItems = merged;
+        if (items.isNotEmpty) _tabIndex = 0;
+      });
+    }
+    return items.isNotEmpty
+        ? 'Installed "${addon.name}" • ${items.length} title(s) loaded!'
+        : 'Installed "${addon.name}" (${addon.capabilities.join(", ")})';
   }
+
+  Future<String> _checkAddon(InstalledAddon addon) => _addonService.checkAddonHealth(addon);
 
   Future<void> _installRawJson(String rawText) async {
     final decoded = jsonDecode(rawText);
@@ -235,7 +240,7 @@ class _RootShellState extends State<RootShell> {
   Future<void> _removeAddon(String id) async {
     final target = _addons.firstWhere((a) => a.id == id);
     final next = _addons.where((a) => a.id != id).toList();
-    final remaining = _addonItems.where((i) => !i.sourceLabel.startsWith(target.name)).toList();
+    final remaining = _addonItems.where((i) => i.addonId != target.id && !i.sourceLabel.startsWith(target.name)).toList();
     await Future.wait([
       _storage.saveAddons(next),
       _storage.saveCachedAddonItems(remaining),
@@ -356,6 +361,7 @@ class _RootShellState extends State<RootShell> {
         onToggleStreamingMode: _toggleStreamingMode,
         onInstallUrl: _installAddonUrl,
         onInstallRawJson: _installRawJson,
+        onCheckAddon: _checkAddon,
         onSyncAll: _syncAllAddons,
         onToggleAddon: _toggleAddon,
         onRemoveAddon: _removeAddon,

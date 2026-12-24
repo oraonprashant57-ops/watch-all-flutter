@@ -7,8 +7,9 @@ class AddonsScreen extends StatefulWidget {
   final bool streamingMode;
   final bool syncing;
   final VoidCallback onToggleStreamingMode;
-  final Future<void> Function(String url) onInstallUrl;
+  final Future<String> Function(String url) onInstallUrl;
   final Future<void> Function(String rawJson) onInstallRawJson;
+  final Future<String> Function(InstalledAddon addon) onCheckAddon;
   final Future<void> Function() onSyncAll;
   final Future<void> Function(String id) onToggleAddon;
   final Future<void> Function(String id) onRemoveAddon;
@@ -28,6 +29,7 @@ class AddonsScreen extends StatefulWidget {
     required this.onToggleStreamingMode,
     required this.onInstallUrl,
     required this.onInstallRawJson,
+    required this.onCheckAddon,
     required this.onSyncAll,
     required this.onToggleAddon,
     required this.onRemoveAddon,
@@ -48,6 +50,8 @@ class _AddonsScreenState extends State<AddonsScreen> {
   final _repoUrlCtrl = TextEditingController();
   bool _installing = false;
   bool _addingRepo = false;
+  final Map<String, String> _addonCheckResults = {};
+  final Set<String> _checkingIds = {};
 
   @override
   void dispose() {
@@ -75,9 +79,9 @@ class _AddonsScreenState extends State<AddonsScreen> {
     }
     setState(() => _installing = true);
     try {
-      await widget.onInstallUrl(url);
+      final summary = await widget.onInstallUrl(url);
       _urlCtrl.clear();
-      _toast('Addon / manifest installed!');
+      _toast(summary);
     } catch (e) {
       _toast('Install failed: $e', error: true);
     } finally {
@@ -321,6 +325,19 @@ class _AddonsScreenState extends State<AddonsScreen> {
                                   ))
                               .toList(),
                         ),
+                      if (_addonCheckResults[addon.id] != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          _addonCheckResults[addon.id]!,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: _addonCheckResults[addon.id]!.startsWith('OK') || _addonCheckResults[addon.id]!.startsWith('LOCAL')
+                                ? const Color(0xFF34D399)
+                                : Colors.redAccent,
+                          ),
+                        ),
+                      ],
                       Row(
                         children: [
                           Expanded(
@@ -330,6 +347,24 @@ class _AddonsScreenState extends State<AddonsScreen> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(color: Colors.white54, fontSize: 11.5),
                             ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _checkingIds.contains(addon.id)
+                                ? null
+                                : () async {
+                                    setState(() => _checkingIds.add(addon.id));
+                                    final msg = await widget.onCheckAddon(addon);
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _checkingIds.remove(addon.id);
+                                      _addonCheckResults[addon.id] = msg;
+                                    });
+                                    _toast(msg, error: msg.startsWith('FAIL') || msg.startsWith('ERROR'));
+                                  },
+                            icon: _checkingIds.contains(addon.id)
+                                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.verified_outlined, size: 16),
+                            label: const Text('Check', style: TextStyle(fontSize: 12)),
                           ),
                           IconButton(
                             icon: const Icon(Icons.delete_outline, color: Colors.redAccent),

@@ -16,12 +16,94 @@ class AddonService {
     return http.get(Uri.parse(url), headers: _headers).timeout(timeout);
   }
 
+  /// Safely decode UTF-8 JSON even when server omits charset=utf-8 header.
+  dynamic _decodeJsonResponse(http.Response res) {
+    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+    return jsonDecode(text);
+  }
+
   static String normalizeAddonUrl(String raw) {
     var url = raw.trim();
     if (url.toLowerCase().startsWith('stremio://')) {
       url = 'https://${url.substring('stremio://'.length)}';
     }
+    if ((url.startsWith('http://') || url.startsWith('https://')) &&
+        !RegExp(r'\.json(\?|$)', caseSensitive: false).hasMatch(url)) {
+      url = '${url.replaceAll(RegExp(r'/+$'), '')}/manifest.json';
+    }
     return url;
+  }
+
+  /// Diagnostic health check for an installed addon — tests manifest, catalogs & search endpoints.
+  Future<String> checkAddonHealth(InstalledAddon addon) async {
+    if (addon.isLocal) return 'LOCAL OK • ${addon.capabilities.join(", ")}';
+    final sw = Stopwatch()..start();
+    try {
+      final res = await _get(addon.url, timeout: const Duration(seconds: 8));
+      sw.stop();
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return 'FAIL • HTTP ${res.statusCode}';
+      }
+      final data = _decodeJsonResponse(res);
+      if (data is! Map<String, dynamic>) return 'FAIL • Invalid JSON';
+      if (addon.kind == 'STREMIO' && addon.hasCatalog && addon.catalogs.isNotEmpty) {
+        final homeCats = addon.catalogs.where((c) => !c.searchRequired).toList();
+        int loaded = 0;
+        if (homeCats.isNotEmpty) {
+          final cat = homeCats.first;
+          final cUrl = '${addon.baseUrl}/catalog/${Uri.encodeComponent(cat.type)}/${Uri.encodeComponent(cat.id)}.json';
+          final cRes = await _get(cUrl, timeout: const Duration(seconds: 8));
+          if (cRes.statusCode == 200) {
+            final cData = _decodeJsonResponse(cRes);
+            if (cData is Map && cData['metas'] is List) {
+              loaded = (cData['metas'] as List).length;
+            }
+          }
+        }
+        final searchCount = addon.catalogs.where((c) => c.supportsSearch).length;
+        return 'OK • ${sw.elapsedMilliseconds}ms • ${homeCats.length} cat(s) ($loaded sample) • $searchCount searchable';
+      }
+      return 'OK • ${sw.elapsedMilliseconds}ms • ${addon.capabilities.join(", ")}';
+    } catch (e) {
+      sw.stop();
+      return 'ERROR • $e';
+    }
+  }
+
+  /// Strictly rank & filter search matches so unrelated catalog dumps (like "Beast Games" for "doomsday") never pollute Top Results.
+  static List<MediaItem> filterAndRankSearch(List<MediaItem> rawItems, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return rawItems;
+    final words = q.split(RegExp(r'\s+')).where((w) => w.length >= 2).toList();
+
+    final scored = <(int, MediaItem)>[];
+    final seen = <String>{};
+    for (final item in rawItems) {
+      final key = '${item.title.toLowerCase()}-${item.year ?? ""}-${item.type}';
+      if (!seen.add(key)) continue;
+
+      final title = item.title.toLowerCase();
+      int score = 0;
+      if (title == q) {
+        score = 100;
+      } else if (title.startsWith(q)) {
+        score = 80;
+      } else if (title.contains(q)) {
+        score = 60;
+      } else if (words.isNotEmpty) {
+        final matchedWords = words.where((w) => title.contains(w)).length;
+        if (matchedWords == words.length) {
+          score = 45;
+        } else if (matchedWords > 0) {
+          score = 20 * matchedWords;
+        }
+      }
+
+      if (score > 0) scored.add((score, item));
+    }
+
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored.map((e) => e.$2).toList();
   }
 
   static String normalizeRepoUrl(String raw) {
@@ -263,8 +345,8 @@ query (\$search: String) {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw Exception('HTTP ${res.statusCode}');
     }
-    final decoded = jsonDecode(res.body);
-    return parseManifest(decoded, sourceUrl: url, isLocal: false, rawText: res.body);
+    final decoded = _decodeJsonResponse(res);
+    return parseManifest(decoded, sourceUrl: url, isLocal: false, rawText: utf8.decode(res.bodyBytes, allowMalformed: true));
   }
 
   Future<(InstalledAddon, List<MediaItem>)> parseManifest(
@@ -467,21 +549,25 @@ query (\$search: String) {
         final url = '${addon.baseUrl}/catalog/${Uri.encodeComponent(cat.type)}/${Uri.encodeComponent(cat.id)}.json';
         final res = await _get(url, timeout: const Duration(seconds: 10));
         if (res.statusCode != 200) return list;
-        final data = jsonDecode(res.body);
-        final metas = (data is Map && data['metas'] is List) ? (data['metas'] as List).take(24) : const [];
+        final data = _decodeJsonResponse(res);
+        final metas = (data is Map && data['metas'] is List) ? (data['metas'] as List).take(30) : const [];
         for (final m in metas.whereType<Map<String, dynamic>>()) {
           final mid = (m['id'] ?? '').toString();
           final mname = (m['name'] ?? '').toString();
           if (mid.isEmpty || mname.isEmpty) continue;
-          final rawType = (m['type'] ?? cat.type).toString();
+          // Preserve exact addon type (movie / series / anime / tv / channel)
+          final rawType = (m['type'] ?? cat.type).toString().trim().isNotEmpty
+              ? (m['type'] ?? cat.type).toString().trim()
+              : cat.type;
           list.add(MediaItem(
             id: '${addon.id}-$mid',
             stremioId: mid,
+            addonId: addon.id,
             title: mname,
-            type: rawType == 'series' ? 'series' : 'movie',
+            type: rawType,
             year: (m['releaseInfo'] ?? m['year'])?.toString(),
             rating: (m['imdbRating'] ?? '8.0').toString(),
-            quality: rawType == 'series' ? 'SERIES' : 'MOVIE',
+            quality: rawType.toUpperCase(),
             synopsis: (m['description'] ?? '').toString(),
             poster: (m['poster'] ?? '').toString(),
             backdrop: (m['background'] ?? m['poster'] ?? '').toString(),
@@ -498,40 +584,40 @@ query (\$search: String) {
     return batches.expand((e) => e).toList();
   }
 
-  /// Fast parallel search across ALL enabled Stremio catalog addons (prioritizing search-capable catalogs).
+  /// Fast parallel search across ONLY search-capable Stremio catalogs, strictly filtered by query relevance.
   Future<List<MediaItem>> searchStremioAddons(String query, List<InstalledAddon> addons) async {
     final q = query.trim();
     if (q.isEmpty) return [];
-    final out = <MediaItem>[];
-    final seen = <String>{};
+    final rawOut = <MediaItem>[];
 
     final active = addons.where((a) => a.enabled && a.hasCatalog && a.baseUrl.isNotEmpty);
     await Future.wait(active.expand((addon) {
       final searchable = addon.catalogs.where((c) => c.supportsSearch).toList();
-      final targets = (searchable.isNotEmpty ? searchable : addon.catalogs).take(4);
-      return targets.map((cat) async {
+      // Only query catalogs that actually declare search support!
+      return searchable.map((cat) async {
         try {
           final url =
               '${addon.baseUrl}/catalog/${Uri.encodeComponent(cat.type)}/${Uri.encodeComponent(cat.id)}/search=${Uri.encodeComponent(q)}.json';
           final res = await _get(url, timeout: const Duration(seconds: 9));
           if (res.statusCode != 200) return;
-          final data = jsonDecode(res.body);
-          final metas = (data is Map && data['metas'] is List) ? (data['metas'] as List).take(20) : const [];
+          final data = _decodeJsonResponse(res);
+          final metas = (data is Map && data['metas'] is List) ? (data['metas'] as List).take(25) : const [];
           for (final m in metas.whereType<Map<String, dynamic>>()) {
             final mid = (m['id'] ?? '').toString();
             final mname = (m['name'] ?? '').toString();
             if (mid.isEmpty || mname.isEmpty) continue;
-            final key = '${addon.id}-$mid';
-            if (!seen.add(key)) continue;
-            final rawType = (m['type'] ?? cat.type).toString();
-            out.add(MediaItem(
-              id: key,
+            final rawType = (m['type'] ?? cat.type).toString().trim().isNotEmpty
+                ? (m['type'] ?? cat.type).toString().trim()
+                : cat.type;
+            rawOut.add(MediaItem(
+              id: '${addon.id}-$mid',
               stremioId: mid,
+              addonId: addon.id,
               title: mname,
-              type: rawType == 'series' ? 'series' : 'movie',
+              type: rawType,
               year: (m['releaseInfo'] ?? m['year'])?.toString(),
               rating: (m['imdbRating'] ?? '8.0').toString(),
-              quality: rawType == 'series' ? 'SERIES' : 'MOVIE',
+              quality: rawType.toUpperCase(),
               synopsis: (m['description'] ?? '').toString(),
               poster: (m['poster'] ?? '').toString(),
               backdrop: (m['background'] ?? m['poster'] ?? '').toString(),
@@ -543,7 +629,7 @@ query (\$search: String) {
       });
     }));
 
-    return out;
+    return filterAndRankSearch(rawOut, q);
   }
 
   Future<void> hydrateStremioMeta(MediaItem item, List<InstalledAddon> addons) async {
@@ -651,7 +737,7 @@ query (\$search: String) {
     final q = query.trim();
     final colClause = collection.isNotEmpty
         ? 'collection:($collection)'
-        : '(collection:(feature_films) OR collection:(opensource_movies) OR collection:(SciFi_Horror) OR collection:(documentary))';
+        : '(collection:(feature_films) OR collection:(SciFi_Horror))';
     final lucene = q.isEmpty
         ? 'mediatype:(movies) AND $colClause'
         : 'mediatype:(movies) AND $colClause AND ($q)';
@@ -660,7 +746,7 @@ query (\$search: String) {
         'https://archive.org/advancedsearch.php?q=${Uri.encodeQueryComponent(lucene)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&fl[]=subject&sort[]=downloads+desc&rows=$rows&page=1&output=json';
     final res = await _get(url, timeout: const Duration(seconds: 12));
     if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
-    final data = jsonDecode(res.body);
+    final data = _decodeJsonResponse(res);
     final docs = (data is Map && data['response'] is Map && data['response']['docs'] is List)
         ? data['response']['docs'] as List
         : const [];
@@ -671,10 +757,14 @@ query (\$search: String) {
       'opensource_movies' => 'Open Source',
       'documentary' => 'Documentary',
       'animationandcartoons' => 'Animation',
-      _ => 'HTTPS Cloud',
+      _ => 'Feature Films',
     };
 
-    return docs.whereType<Map<String, dynamic>>().map((d) {
+    return docs.whereType<Map<String, dynamic>>().where((d) {
+      final t = (d['title'] is List ? d['title'].first.toString() : (d['title'] ?? '').toString()).toLowerCase();
+      // Filter out blank/test/junk uploads
+      return !t.contains('blank') && !t.contains('5 seconds') && !t.contains('travel guide');
+    }).map((d) {
       final id = (d['identifier'] ?? '').toString();
       final titleRaw = d['title'];
       final title = titleRaw is List ? titleRaw.first.toString() : (titleRaw ?? id).toString();

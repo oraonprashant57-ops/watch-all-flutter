@@ -250,6 +250,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       await _player.open(
         Media(
           src.url,
+          httpHeaders: src.headers.isNotEmpty ? src.headers : null,
           start: (resumeAt != null && resumeAt.inSeconds > 2) ? resumeAt : null,
         ),
         play: true,

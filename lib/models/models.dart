@@ -5,6 +5,7 @@ class StreamSource {
   final String description;
   final String addonName;
   final bool isHls;
+  final Map<String, String> headers;
 
   const StreamSource({
     required this.name,
@@ -13,6 +14,7 @@ class StreamSource {
     this.description = '',
     this.addonName = '',
     this.isHls = false,
+    this.headers = const {},
   });
 
   factory StreamSource.fromJson(Map<String, dynamic> json, {String addonName = ''}) {
@@ -23,6 +25,20 @@ class StreamSource {
         .replaceAll('\n', ' ')
         .trim();
     final q = (json['quality'] ?? _detectQuality('$name $desc $url')).toString();
+
+    final parsedHeaders = <String, String>{};
+    final bh = json['behaviorHints'];
+    if (bh is Map && bh['proxyHeaders'] is Map && bh['proxyHeaders']['request'] is Map) {
+      (bh['proxyHeaders']['request'] as Map).forEach((k, v) {
+        if (k != null && v != null) parsedHeaders[k.toString()] = v.toString();
+      });
+    }
+    if (json['headers'] is Map) {
+      (json['headers'] as Map).forEach((k, v) {
+        if (k != null && v != null) parsedHeaders[k.toString()] = v.toString();
+      });
+    }
+
     return StreamSource(
       name: name.isEmpty ? 'HTTPS Stream' : name,
       url: url,
@@ -31,6 +47,7 @@ class StreamSource {
       addonName: addonName,
       isHls: (json['type'] ?? '').toString().toLowerCase() == 'hls' ||
           RegExp(r'\.m3u8(\?|$)', caseSensitive: false).hasMatch(url),
+      headers: parsedHeaders,
     );
   }
 
@@ -41,6 +58,7 @@ class StreamSource {
         'description': description,
         'addonName': addonName,
         'type': isHls ? 'hls' : 'mp4',
+        if (headers.isNotEmpty) 'headers': headers,
       };
 
   static String _detectQuality(String text) {
@@ -92,6 +110,7 @@ class MediaItem {
   final List<String> genres;
   final List<String> cast;
   final String sourceLabel;
+  final String addonId;
   final String? stremioId;
   final String? archiveId;
   List<StreamSource> servers;
@@ -111,6 +130,7 @@ class MediaItem {
     this.genres = const [],
     this.cast = const [],
     this.sourceLabel = 'Watch all',
+    this.addonId = '',
     this.stremioId,
     this.archiveId,
     List<StreamSource>? servers,
@@ -135,6 +155,7 @@ class MediaItem {
         'genres': genres,
         'cast': cast,
         'sourceLabel': sourceLabel,
+        'addonId': addonId,
         'stremioId': stremioId,
         'archiveId': archiveId,
         'servers': servers.map((s) => s.toJson()).toList(),
@@ -153,6 +174,7 @@ class MediaItem {
         genres: json['genres'] is List ? (json['genres'] as List).map((e) => e.toString()).toList() : const [],
         cast: json['cast'] is List ? (json['cast'] as List).map((e) => e.toString()).toList() : const [],
         sourceLabel: (json['sourceLabel'] ?? 'Addon').toString(),
+        addonId: (json['addonId'] ?? '').toString(),
         stremioId: json['stremioId']?.toString(),
         archiveId: json['archiveId']?.toString(),
         servers: json['servers'] is List

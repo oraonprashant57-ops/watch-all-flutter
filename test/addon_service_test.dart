@@ -1,14 +1,19 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:watch_all/models/models.dart';
 import 'package:watch_all/services/addon_service.dart';
 
 void main() {
   final service = AddonService();
 
   group('URL normalization', () {
-    test('converts stremio:// to https://', () {
+    test('converts stremio:// to https:// and appends manifest.json if missing', () {
       expect(
         AddonService.normalizeAddonUrl('stremio://example.org/manifest.json'),
         'https://example.org/manifest.json',
+      );
+      expect(
+        AddonService.normalizeAddonUrl('https://example.org/my-addon'),
+        'https://example.org/my-addon/manifest.json',
       );
     });
 
@@ -17,6 +22,35 @@ void main() {
         AddonService.normalizeRepoUrl('https://github.com/user/repo/blob/main/repo.json'),
         'https://raw.githubusercontent.com/user/repo/main/repo.json',
       );
+    });
+  });
+
+  group('Search relevance filtering', () {
+    test('drops unrelated popular shows when searching doomsday', () {
+      final raw = [
+        MediaItem(id: '1', title: 'Beast Games', type: 'series'),
+        MediaItem(id: '2', title: 'Dark', type: 'series'),
+        MediaItem(id: '3', title: 'Doomsday', type: 'movie'),
+        MediaItem(id: '4', title: 'Avengers: Doomsday', type: 'movie'),
+      ];
+      final ranked = AddonService.filterAndRankSearch(raw, 'doomsday');
+      expect(ranked.map((m) => m.title).toList(), ['Doomsday', 'Avengers: Doomsday']);
+    });
+  });
+
+  group('Stream headers parsing', () {
+    test('extracts behaviorHints.proxyHeaders.request into headers', () {
+      final src = StreamSource.fromJson({
+        'name': 'CDN',
+        'url': 'https://example.org/master.m3u8',
+        'behaviorHints': {
+          'proxyHeaders': {
+            'request': {'Referer': 'https://example.org/'}
+          }
+        }
+      });
+      expect(src.isHls, isTrue);
+      expect(src.headers['Referer'], 'https://example.org/');
     });
   });
 

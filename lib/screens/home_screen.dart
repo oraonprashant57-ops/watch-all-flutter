@@ -71,22 +71,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _runSearch(String query) async {
-    final lower = query.toLowerCase();
-    final localMatches = widget.addonItems.where((item) {
-      final hay = '${item.title} ${item.genres.join(" ")} ${item.sourceLabel} ${item.year ?? ""}'.toLowerCase();
-      return hay.contains(lower);
-    }).toList();
+    final localMatches = AddonService.filterAndRankSearch(widget.addonItems, query);
 
     final addonMatches = await widget.addonService
         .searchStremioAddons(query, widget.addons)
         .catchError((_) => <MediaItem>[]);
 
-    final seen = <String>{};
-    final merged = <MediaItem>[];
-    for (final item in [...addonMatches, ...localMatches]) {
-      final key = '${item.title.toLowerCase()}-${item.year ?? ""}-${item.type}';
-      if (seen.add(key)) merged.add(item);
-    }
+    final merged = AddonService.filterAndRankSearch([...addonMatches, ...localMatches], query);
+    final seen = <String>{
+      for (final m in merged) '${m.title.toLowerCase()}-${m.year ?? ""}-${m.type}'
+    };
 
     // Build Netflix-style "Related / More Like This" recommendations based on matched genres & type
     final targetGenres = <String>{};
@@ -476,10 +470,38 @@ class _HomeScreenState extends State<HomeScreen> {
 
                   // Saved / Watchlist Row
                   if (_selectedCategory == 'All' && savedItems.isNotEmpty)
-                    _MediaRow(title: 'My Watchlist', items: savedItems, onTap: _openDetail),
+                    _MediaRow(
+                      title: 'My Watchlist',
+                      items: savedItems,
+                      onTap: _openDetail,
+                      onSeeAll: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => CategoryAllScreen(
+                            title: 'My Watchlist',
+                            items: savedItems,
+                            onTap: _openDetail,
+                          ),
+                        ),
+                      ),
+                    ),
 
-                  // Every catalog row from the user's installed addon(s)!
-                  ...addonRows.entries.map((entry) => _MediaRow(title: entry.key, items: entry.value, onTap: _openDetail)),
+                  // Every catalog row from the user's installed addon(s) with right-side "All >" button!
+                  ...addonRows.entries.map((entry) => _MediaRow(
+                        title: entry.key,
+                        items: entry.value,
+                        onTap: _openDetail,
+                        onSeeAll: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CategoryAllScreen(
+                              title: entry.key,
+                              items: entry.value,
+                              onTap: _openDetail,
+                            ),
+                          ),
+                        ),
+                      )),
                 ],
               ),
             ),
@@ -678,8 +700,14 @@ class _MediaRow extends StatelessWidget {
   final String title;
   final List<MediaItem> items;
   final ValueChanged<MediaItem> onTap;
+  final VoidCallback? onSeeAll;
 
-  const _MediaRow({required this.title, required this.items, required this.onTap});
+  const _MediaRow({
+    required this.title,
+    required this.items,
+    required this.onTap,
+    this.onSeeAll,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -687,11 +715,27 @@ class _MediaRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+          padding: const EdgeInsets.fromLTRB(16, 18, 8, 10),
           child: Row(
             children: [
               Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
-              Text('${items.length}', style: const TextStyle(fontSize: 11.5, color: Colors.white38)),
+              if (onSeeAll != null)
+                TextButton(
+                  onPressed: onSeeAll,
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFE50914),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('All (${items.length})', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                      const Icon(Icons.chevron_right, size: 18),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
@@ -736,6 +780,66 @@ class _MediaRow extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class CategoryAllScreen extends StatelessWidget {
+  final String title;
+  final List<MediaItem> items;
+  final ValueChanged<MediaItem> onTap;
+
+  const CategoryAllScreen({
+    super.key,
+    required this.title,
+    required this.items,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('$title (${items.length})', maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      body: GridView.builder(
+        padding: const EdgeInsets.all(14),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          childAspectRatio: 0.62,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 10,
+        ),
+        itemCount: items.length,
+        itemBuilder: (_, idx) {
+          final item = items[idx];
+          return GestureDetector(
+            onTap: () => onTap(item),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Container(
+                    width: double.infinity,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF161624),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                    ),
+                    child: item.poster.isNotEmpty
+                        ? Image.network(item.poster, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _FallbackArt(title: item.title))
+                        : _FallbackArt(title: item.title),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                Text('${item.year ?? ""} • ${item.quality}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white60)),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

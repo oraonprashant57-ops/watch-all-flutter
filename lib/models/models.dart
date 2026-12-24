@@ -85,8 +85,8 @@ class MediaItem {
   final String type; // 'movie' | 'series'
   final String? year;
   final String rating;
-  final String quality;
-  final String synopsis;
+  String quality;
+  String synopsis;
   final String poster;
   final String backdrop;
   final List<String> genres;

@@ -30,10 +30,13 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate Android scaffolding (clean wrapper & AGP)
+      - name: Generate Android scaffolding (without touching pubspec.yaml or lib/)
         run: |
           if [ ! -d android ]; then
-            flutter create --platforms=android --org com.watchall --project-name watch_all --overwrite .
+            rm -rf /tmp/fa_scaffold
+            flutter create --platforms=android --org com.watchall --project-name watch_all /tmp/fa_scaffold
+            cp -r /tmp/fa_scaffold/android ./android
+            rm -rf /tmp/fa_scaffold
           fi
           python3 - <<'PY'
           import pathlib, re
@@ -49,13 +52,25 @@ jobs:
           PY
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          cat pubspec.yaml
+          flutter pub get
 
       - name: Build ARM64 Release APK (with native libmpv)
         run: |
           flutter build apk --release --split-per-abi --target-platform android-arm64
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk Watch-all-arm64.apk
           ls -lh Watch-all-arm64.apk
+          python3 - <<'PY'
+          import zipfile, sys
+          with zipfile.ZipFile("Watch-all-arm64.apk") as z:
+              sos = [i.filename for i in z.infolist() if i.filename.endswith(".so")]
+              print("Native .so files:", sos)
+              if not any("libmpv" in s for s in sos):
+                  print("ERROR: libmpv.so missing from APK!", file=sys.stderr)
+                  sys.exit(1)
+          print("VERIFIED: libmpv.so is bundled in Watch-all-arm64.apk!")
+          PY
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

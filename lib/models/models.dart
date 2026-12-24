@@ -121,25 +121,79 @@ class MediaItem {
         episodes = episodes ?? [];
 
   bool get isSeries => type == 'series';
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'type': type,
+        'year': year,
+        'rating': rating,
+        'quality': quality,
+        'synopsis': synopsis,
+        'poster': poster,
+        'backdrop': backdrop,
+        'genres': genres,
+        'cast': cast,
+        'sourceLabel': sourceLabel,
+        'stremioId': stremioId,
+        'archiveId': archiveId,
+        'servers': servers.map((s) => s.toJson()).toList(),
+      };
+
+  factory MediaItem.fromJson(Map<String, dynamic> json) => MediaItem(
+        id: (json['id'] ?? '').toString(),
+        title: (json['title'] ?? 'Untitled').toString(),
+        type: (json['type'] ?? 'movie').toString(),
+        year: json['year']?.toString(),
+        rating: (json['rating'] ?? '8.0').toString(),
+        quality: (json['quality'] ?? 'HD').toString(),
+        synopsis: (json['synopsis'] ?? '').toString(),
+        poster: (json['poster'] ?? '').toString(),
+        backdrop: (json['backdrop'] ?? '').toString(),
+        genres: json['genres'] is List ? (json['genres'] as List).map((e) => e.toString()).toList() : const [],
+        cast: json['cast'] is List ? (json['cast'] as List).map((e) => e.toString()).toList() : const [],
+        sourceLabel: (json['sourceLabel'] ?? 'Addon').toString(),
+        stremioId: json['stremioId']?.toString(),
+        archiveId: json['archiveId']?.toString(),
+        servers: json['servers'] is List
+            ? (json['servers'] as List)
+                .whereType<Map<String, dynamic>>()
+                .map((s) => StreamSource.fromJson(s))
+                .where((s) => s.url.isNotEmpty)
+                .toList()
+            : const [],
+      );
 }
 
 class AddonCatalogRef {
   final String type;
   final String id;
   final String name;
+  final bool supportsSearch;
+  final bool searchRequired;
 
   const AddonCatalogRef({
     required this.type,
     required this.id,
     required this.name,
+    this.supportsSearch = false,
+    this.searchRequired = false,
   });
 
-  Map<String, dynamic> toJson() => {'type': type, 'id': id, 'name': name};
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        'id': id,
+        'name': name,
+        'supportsSearch': supportsSearch,
+        'searchRequired': searchRequired,
+      };
 
   factory AddonCatalogRef.fromJson(Map<String, dynamic> json) => AddonCatalogRef(
         type: (json['type'] ?? 'movie').toString(),
         id: (json['id'] ?? '').toString(),
         name: (json['name'] ?? json['id'] ?? 'Catalog').toString(),
+        supportsSearch: json['supportsSearch'] == true,
+        searchRequired: json['searchRequired'] == true,
       );
 }
 

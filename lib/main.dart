@@ -81,18 +81,26 @@ class _RootShellState extends State<RootShell> {
   }
 
   Future<void> _bootstrap() async {
-    final mode = await _storage.loadStreamingMode();
-    final addons = await _storage.loadAddons();
-    final repos = await _storage.loadRepos();
-    final progress = await _storage.loadProgress();
-    final watchlist = await _storage.loadWatchlistIds();
+    // Load everything locally in parallel for instant (<50ms) startup!
+    final results = await Future.wait([
+      _storage.loadStreamingMode(),
+      _storage.loadAddons(),
+      _storage.loadRepos(),
+      _storage.loadProgress(),
+      _storage.loadWatchlistIds(),
+      _storage.loadCachedAddonItems(),
+    ]);
     if (!mounted) return;
+    final addons = results[1] as List<InstalledAddon>;
+    final repos = results[2] as List<CloudRepository>;
+    final cachedItems = results[5] as List<MediaItem>;
     setState(() {
-      _streamingMode = mode;
+      _streamingMode = results[0] as bool;
       _addons = addons;
       _repositories = repos;
-      _progressList = progress;
-      _watchlistIds = watchlist;
+      _progressList = results[3] as List<WatchProgress>;
+      _watchlistIds = results[4] as List<String>;
+      _addonItems = cachedItems;
     });
     if (addons.isNotEmpty || repos.isNotEmpty) {
       await _syncAllAddons();
@@ -118,37 +126,53 @@ class _RootShellState extends State<RootShell> {
   Future<void> _syncAllAddons() async {
     if (_syncing) return;
     setState(() => _syncing = true);
-    final items = <MediaItem>[];
+
+    final tasks = <Future<List<MediaItem>>>[];
 
     for (final addon in _addons.where((a) => a.enabled)) {
-      try {
-        if (addon.isLocal && addon.rawJson != null) {
-          final (_, list) = await _addonService.parseManifest(
-            jsonDecode(addon.rawJson!),
-            sourceUrl: addon.url,
-            isLocal: true,
-            rawText: addon.rawJson,
-          );
-          items.addAll(list);
-        } else if (!addon.isLocal) {
-          final (_, list) = await _addonService.installFromUrl(addon.url);
-          items.addAll(list);
-        }
-      } catch (_) {}
+      tasks.add(() async {
+        try {
+          if (addon.isLocal && addon.rawJson != null) {
+            final (_, list) = await _addonService.parseManifest(
+              jsonDecode(addon.rawJson!),
+              sourceUrl: addon.url,
+              isLocal: true,
+              rawText: addon.rawJson,
+            );
+            return list;
+          } else if (!addon.isLocal) {
+            final (_, list) = await _addonService.installFromUrl(addon.url);
+            return list;
+          }
+        } catch (_) {}
+        return <MediaItem>[];
+      }());
     }
 
     for (final repo in _repositories.where((r) => r.enabled)) {
       for (final plugin in repo.plugins.where((p) => p.installed && p.isJsonProvider)) {
-        try {
-          final list = await _addonService.fetchJsonProviderCatalog(plugin);
-          items.addAll(list);
-        } catch (_) {}
+        tasks.add(() async {
+          try {
+            return await _addonService.fetchJsonProviderCatalog(plugin);
+          } catch (_) {
+            return <MediaItem>[];
+          }
+        }());
       }
+    }
+
+    final batches = await Future.wait(tasks);
+    final items = batches.expand((b) => b).toList();
+
+    if (items.isNotEmpty || (_addons.isEmpty && _repositories.isEmpty)) {
+      await _storage.saveCachedAddonItems(items);
     }
 
     if (!mounted) return;
     setState(() {
-      _addonItems = items;
+      if (items.isNotEmpty || _addons.isEmpty) {
+        _addonItems = items;
+      }
       _syncing = false;
     });
   }
@@ -163,11 +187,17 @@ class _RootShellState extends State<RootShell> {
   Future<void> _installAddonUrl(String url) async {
     final (addon, items) = await _addonService.installFromUrl(url);
     final filtered = _addons.where((a) => a.url != addon.url).toList()..insert(0, addon);
-    await _storage.saveAddons(filtered);
+    final merged = [...items, ..._addonItems.where((i) => !i.sourceLabel.startsWith(addon.name))];
+    await Future.wait([
+      _storage.saveAddons(filtered),
+      _storage.saveCachedAddonItems(merged),
+    ]);
     if (!mounted) return;
     setState(() {
       _addons = filtered;
-      _addonItems = [...items, ..._addonItems.where((i) => !i.sourceLabel.startsWith(addon.name))];
+      _addonItems = merged;
+      // Switch to Home automatically when user installs a catalog addon!
+      if (items.isNotEmpty) _tabIndex = 0;
     });
   }
 
@@ -181,11 +211,16 @@ class _RootShellState extends State<RootShell> {
       rawText: rawText,
     );
     final next = [addon, ..._addons];
-    await _storage.saveAddons(next);
+    final merged = [...items, ..._addonItems];
+    await Future.wait([
+      _storage.saveAddons(next),
+      _storage.saveCachedAddonItems(merged),
+    ]);
     if (!mounted) return;
     setState(() {
       _addons = next;
-      _addonItems = [...items, ..._addonItems];
+      _addonItems = merged;
+      if (items.isNotEmpty) _tabIndex = 0;
     });
   }
 
@@ -200,11 +235,15 @@ class _RootShellState extends State<RootShell> {
   Future<void> _removeAddon(String id) async {
     final target = _addons.firstWhere((a) => a.id == id);
     final next = _addons.where((a) => a.id != id).toList();
-    await _storage.saveAddons(next);
+    final remaining = _addonItems.where((i) => !i.sourceLabel.startsWith(target.name)).toList();
+    await Future.wait([
+      _storage.saveAddons(next),
+      _storage.saveCachedAddonItems(remaining),
+    ]);
     if (!mounted) return;
     setState(() {
       _addons = next;
-      _addonItems = _addonItems.where((i) => !i.sourceLabel.startsWith(target.name)).toList();
+      _addonItems = remaining;
     });
   }
 
@@ -288,7 +327,6 @@ class _RootShellState extends State<RootShell> {
   Widget build(BuildContext context) {
     final pages = [
       HomeScreen(
-        demoItems: AddonService.builtInDemos,
         addonItems: _addonItems,
         addons: _addons,
         progressList: _progressList,

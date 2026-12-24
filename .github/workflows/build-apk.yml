@@ -56,6 +56,11 @@ jobs:
           cat pubspec.yaml
           flutter pub get
 
+      - name: Analyze & run automated unit tests
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
       - name: Build ARM64 Release APK (with native libmpv)
         run: |
           flutter build apk --release --split-per-abi --target-platform android-arm64

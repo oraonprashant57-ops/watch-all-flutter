@@ -9,6 +9,29 @@ class StorageService {
   static const _kDirectHistory = 'watch_all_direct_history_v1';
   static const _kProgress = 'watch_all_progress_v1';
   static const _kWatchlist = 'watch_all_watchlist_v1';
+  static const _kCachedItems = 'watch_all_cached_items_v1';
+
+  Future<List<MediaItem>> loadCachedAddonItems() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kCachedItems);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(MediaItem.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveCachedAddonItems(List<MediaItem> items) async {
+    final prefs = await SharedPreferences.getInstance();
+    // Cap cache to keep startup instant & SharedPreferences lightweight
+    final trimmed = items.take(250).map((e) => e.toJson()).toList();
+    await prefs.setString(_kCachedItems, jsonEncode(trimmed));
+  }
 
   Future<List<CloudRepository>> loadRepos() async {
     final prefs = await SharedPreferences.getInstance();

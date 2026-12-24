@@ -6,7 +6,6 @@ import 'detail_screen.dart';
 import 'player_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  final List<MediaItem> demoItems;
   final List<MediaItem> addonItems;
   final List<InstalledAddon> addons;
   final List<WatchProgress> progressList;
@@ -21,7 +20,6 @@ class HomeScreen extends StatefulWidget {
 
   const HomeScreen({
     super.key,
-    required this.demoItems,
     required this.addonItems,
     required this.addons,
     required this.progressList,
@@ -45,80 +43,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _searchOpen = false;
   bool _searching = false;
-  bool _loadingHome = true;
-  String? _homeError;
   String _selectedCategory = 'All';
 
-  List<MediaItem> _featureFilms = [];
-  List<MediaItem> _sciFiHorror = [];
-  List<MediaItem> _docs = [];
-  List<MediaItem> _trendingAnime = [];
   List<MediaItem> _searchResults = [];
-
-  static const List<String> _categories = [
-    'All',
-    'Movies',
-    'Series',
-    'Anime',
-    'Sci-Fi',
-    'Action',
-    'Animation',
-    'Comedy',
-    'Horror',
-    'Documentary',
-    'Drama',
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadOnlineCategories();
-  }
+  List<MediaItem> _relatedResults = [];
 
   @override
   void dispose() {
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
-  }
-
-  Future<void> _loadOnlineCategories() async {
-    setState(() {
-      _loadingHome = true;
-      _homeError = null;
-    });
-    try {
-      final results = await Future.wait([
-        widget.addonService.fetchArchiveMovies(collection: 'feature_films', rows: 16).catchError((_) => <MediaItem>[]),
-        widget.addonService.fetchArchiveMovies(collection: 'SciFi_Horror', rows: 16).catchError((_) => <MediaItem>[]),
-        widget.addonService.fetchArchiveMovies(collection: 'documentary', rows: 14).catchError((_) => <MediaItem>[]),
-        widget.addonService.fetchAniListTrending(perPage: 16).catchError((_) => <MediaItem>[]),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _featureFilms = results[0];
-        _sciFiHorror = results[1];
-        _docs = results[2];
-        _trendingAnime = results[3];
-        _loadingHome = false;
-        if (results.every((list) => list.isEmpty)) {
-          _homeError = 'Internet se categories load nahi ho payi. Pull down ya Retry dabao.';
-        }
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loadingHome = false;
-        _homeError = 'Load error: $e';
-      });
-    }
-  }
-
-  Future<void> _refreshAll() async {
-    await Future.wait([
-      _loadOnlineCategories(),
-      widget.onSyncAddons(),
-    ]);
   }
 
   void _onSearchChanged(String raw) {
@@ -128,46 +62,86 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _searching = false;
         _searchResults = [];
+        _relatedResults = [];
       });
       return;
     }
     setState(() => _searching = true);
-    _searchDebounce = Timer(const Duration(milliseconds: 420), () => _runSearch(q));
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () => _runSearch(q));
   }
 
   Future<void> _runSearch(String query) async {
     final lower = query.toLowerCase();
-    final localPool = <MediaItem>[
-      ...widget.demoItems,
-      ...widget.addonItems,
-      ..._featureFilms,
-      ..._sciFiHorror,
-      ..._docs,
-      ..._trendingAnime,
-    ];
-    final localMatches = localPool.where((item) {
+    final localMatches = widget.addonItems.where((item) {
       final hay = '${item.title} ${item.genres.join(" ")} ${item.sourceLabel} ${item.year ?? ""}'.toLowerCase();
       return hay.contains(lower);
     }).toList();
 
-    final remote = await Future.wait([
-      widget.addonService.searchStremioAddons(query, widget.addons).catchError((_) => <MediaItem>[]),
-      widget.addonService.fetchArchiveMovies(query: query, rows: 16).catchError((_) => <MediaItem>[]),
-      widget.addonService.fetchAniListTrending(query: query, perPage: 10).catchError((_) => <MediaItem>[]),
-    ]);
+    final addonMatches = await widget.addonService
+        .searchStremioAddons(query, widget.addons)
+        .catchError((_) => <MediaItem>[]);
 
     final seen = <String>{};
     final merged = <MediaItem>[];
-    for (final item in [...localMatches, ...remote[0], ...remote[1], ...remote[2]]) {
-      final key = '${item.title.toLowerCase()}-${item.year ?? ""}';
+    for (final item in [...addonMatches, ...localMatches]) {
+      final key = '${item.title.toLowerCase()}-${item.year ?? ""}-${item.type}';
       if (seen.add(key)) merged.add(item);
+    }
+
+    // Build Netflix-style "Related / More Like This" recommendations based on matched genres & type
+    final targetGenres = <String>{};
+    final targetTypes = <String>{};
+    for (final m in merged.take(6)) {
+      targetTypes.add(m.type);
+      for (final g in m.genres) {
+        final gl = g.toLowerCase();
+        if (gl.isNotEmpty) targetGenres.add(gl);
+      }
+    }
+
+    final related = <MediaItem>[];
+    for (final candidate in widget.addonItems) {
+      final key = '${candidate.title.toLowerCase()}-${candidate.year ?? ""}-${candidate.type}';
+      if (seen.contains(key)) continue;
+      final sharesGenre = candidate.genres.any((g) => targetGenres.contains(g.toLowerCase()));
+      final sharesType = targetTypes.contains(candidate.type);
+      if (sharesGenre || (merged.isNotEmpty && sharesType)) {
+        seen.add(key);
+        related.add(candidate);
+      }
     }
 
     if (!mounted || _searchCtrl.text.trim() != query) return;
     setState(() {
       _searchResults = merged;
+      _relatedResults = related.take(18).toList();
       _searching = false;
     });
+  }
+
+  List<String> _buildDynamicCategories() {
+    final counts = <String, int>{};
+    bool hasMovies = false;
+    bool hasSeries = false;
+    for (final item in widget.addonItems) {
+      if (item.isSeries) {
+        hasSeries = true;
+      } else {
+        hasMovies = true;
+      }
+      for (final g in item.genres) {
+        final clean = g.trim();
+        if (clean.isEmpty || clean.length > 22) continue;
+        counts[clean] = (counts[clean] ?? 0) + 1;
+      }
+    }
+    final topGenres = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return [
+      'All',
+      if (hasMovies) 'Movies',
+      if (hasSeries) 'Series',
+      ...topGenres.take(10).map((e) => e.key),
+    ];
   }
 
   bool _matchesCategory(MediaItem item) {
@@ -175,8 +149,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final cat = _selectedCategory.toLowerCase();
     if (cat == 'movies') return !item.isSeries;
     if (cat == 'series') return item.isSeries;
-    final hay = '${item.genres.join(" ")} ${item.sourceLabel} ${item.title}'.toLowerCase();
-    return hay.contains(cat);
+    return item.genres.any((g) => g.toLowerCase() == cat) ||
+        item.sourceLabel.toLowerCase().contains(cat);
   }
 
   void _openDetail(MediaItem item) {
@@ -187,6 +161,7 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (_) => DetailScreen(
           item: item,
           addons: widget.addons,
+          allItems: widget.addonItems,
           streamingMode: widget.streamingMode,
           addonService: widget.addonService,
           progress: progMatches.isEmpty ? null : progMatches.first,
@@ -230,33 +205,20 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isSearchActive = _searchOpen && _searchCtrl.text.trim().isNotEmpty;
+    final categories = _buildDynamicCategories();
+    if (!categories.contains(_selectedCategory)) _selectedCategory = 'All';
 
-    // Group addon items by sourceLabel so every Stremio catalog / provider gets its own Home row!
+    // Group installed addon items by their exact catalog row label
     final addonRows = <String, List<MediaItem>>{};
     for (final item in widget.addonItems.where(_matchesCategory)) {
       addonRows.putIfAbsent(item.sourceLabel, () => []).add(item);
     }
 
-    final allPool = <MediaItem>[
-      ...widget.addonItems,
-      ...widget.demoItems,
-      ..._featureFilms,
-      ..._sciFiHorror,
-      ..._trendingAnime,
-      ..._docs,
-    ];
-    final savedItems = allPool.where((i) => widget.watchlistIds.contains(i.id)).toList();
-    final uniqueSaved = <String, MediaItem>{for (final i in savedItems) i.id: i}.values.toList();
+    final savedItems = <String, MediaItem>{
+      for (final i in widget.addonItems.where((i) => widget.watchlistIds.contains(i.id))) i.id: i
+    }.values.toList();
 
-    final hero = widget.addonItems.isNotEmpty
-        ? widget.addonItems.first
-        : (_featureFilms.isNotEmpty ? _featureFilms.first : widget.demoItems.first);
-
-    final filteredDemos = widget.demoItems.where(_matchesCategory).toList();
-    final filteredFeature = _featureFilms.where(_matchesCategory).toList();
-    final filteredSciFi = _sciFiHorror.where(_matchesCategory).toList();
-    final filteredAnime = _trendingAnime.where(_matchesCategory).toList();
-    final filteredDocs = _docs.where(_matchesCategory).toList();
+    final hero = widget.addonItems.isNotEmpty ? widget.addonItems.first : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -269,7 +231,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onSubmitted: _runSearch,
                 style: const TextStyle(fontSize: 15),
                 decoration: InputDecoration(
-                  hintText: 'Search movies, anime, addons, archive...',
+                  hintText: 'Search movies & series in your addons...',
                   border: InputBorder.none,
                   suffixIcon: _searchCtrl.text.isNotEmpty
                       ? IconButton(
@@ -307,6 +269,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     _searchOpen = false;
                     _searchCtrl.clear();
                     _searchResults = [];
+                    _relatedResults = [];
                     _searching = false;
                   });
                 },
@@ -315,12 +278,12 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           if (!_searchOpen)
             IconButton(
-              tooltip: 'Search all sources',
+              tooltip: 'Search addons',
               icon: const Icon(Icons.search),
               onPressed: () => setState(() => _searchOpen = true),
             ),
           IconButton(
-            tooltip: 'Addons & Repositories',
+            tooltip: 'Install Addon / Repo',
             onPressed: widget.onOpenAddons,
             icon: const Icon(Icons.add_circle_outline),
           ),
@@ -330,18 +293,18 @@ class _HomeScreenState extends State<HomeScreen> {
           ? _buildSearchView()
           : RefreshIndicator(
               color: const Color(0xFFE50914),
-              onRefresh: _refreshAll,
+              onRefresh: widget.onSyncAddons,
               child: ListView(
                 padding: const EdgeInsets.only(bottom: 28),
                 children: [
-                  if (_loadingHome || widget.syncingAddons)
+                  if (widget.syncingAddons)
                     const LinearProgressIndicator(
                       minHeight: 2.5,
                       color: Color(0xFFE50914),
                       backgroundColor: Colors.transparent,
                     ),
 
-                  // Quick Search Bar Pill on Home (always visible!)
+                  // Always-visible Search bar pill
                   if (!_searchOpen)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -360,70 +323,90 @@ class _HomeScreenState extends State<HomeScreen> {
                             children: [
                               Icon(Icons.search, color: Colors.white54, size: 20),
                               SizedBox(width: 10),
-                              Text('Search movies, series, anime, archive...', style: TextStyle(color: Colors.white54, fontSize: 13.5)),
+                              Text('Search movies & series...', style: TextStyle(color: Colors.white54, fontSize: 13.5)),
                             ],
                           ),
                         ),
                       ),
                     ),
 
-                  // Category Filter Chips
-                  SizedBox(
-                    height: 44,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                      itemCount: _categories.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (_, idx) {
-                        final cat = _categories[idx];
-                        final active = _selectedCategory == cat;
-                        return ChoiceChip(
-                          label: Text(cat, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: active ? Colors.black : Colors.white)),
-                          selected: active,
-                          selectedColor: Colors.white,
-                          backgroundColor: const Color(0xFF141422),
-                          side: BorderSide(color: active ? Colors.white : Colors.white12),
-                          onSelected: (_) => setState(() => _selectedCategory = cat),
-                        );
-                      },
+                  // Dynamic Category Chips from installed addons
+                  if (categories.length > 1)
+                    SizedBox(
+                      height: 44,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        itemCount: categories.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          final cat = categories[idx];
+                          final active = _selectedCategory == cat;
+                          return ChoiceChip(
+                            label: Text(cat, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: active ? Colors.black : Colors.white)),
+                            selected: active,
+                            selectedColor: Colors.white,
+                            backgroundColor: const Color(0xFF141422),
+                            side: BorderSide(color: active ? Colors.white : Colors.white12),
+                            onSelected: (_) => setState(() => _selectedCategory = cat),
+                          );
+                        },
+                      ),
                     ),
-                  ),
 
-                  if (_selectedCategory == 'All')
-                    _HeroBanner(
-                      item: hero,
-                      onPlay: () {
-                        if (hero.servers.isNotEmpty) {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => PlayerScreen(
-                                title: hero.title,
-                                sources: hero.servers,
-                                subtitles: hero.subtitles,
-                                onProgressUpdate: (pos, dur) {
-                                  widget.onSaveProgress(
-                                    WatchProgress(
-                                      itemId: hero.id,
-                                      title: hero.title,
-                                      poster: hero.poster,
-                                      backdrop: hero.backdrop,
-                                      sourceLabel: hero.sourceLabel,
-                                      positionMs: pos.inMilliseconds,
-                                      durationMs: dur.inMilliseconds,
-                                      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-                                      servers: hero.servers,
-                                    ),
-                                  );
-                                },
+                  // Clean Empty State when user hasn't installed any addons yet
+                  if (widget.addonItems.isEmpty && !widget.syncingAddons)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 36, 18, 24),
+                      child: Container(
+                        padding: const EdgeInsets.all(26),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10101A),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+                        ),
+                        child: Column(
+                          children: [
+                            Container(
+                              width: 62,
+                              height: 62,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE50914).withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: const Icon(Icons.extension_outlined, size: 32, color: Color(0xFFE50914)),
+                            ),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'No addon catalogs loaded yet',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Apna Stremio addon link (manifest.json) ya JSON repository add karo — uski saari movie & series categories seedha yahan Home page par show hongi.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.white60, height: 1.4, fontSize: 13),
+                            ),
+                            const SizedBox(height: 18),
+                            FilledButton.icon(
+                              onPressed: widget.onOpenAddons,
+                              icon: const Icon(Icons.add),
+                              label: const Text('+ Add Addon / Repo'),
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(210, 48),
                               ),
                             ),
-                          );
-                        } else {
-                          _openDetail(hero);
-                        }
-                      },
+                          ],
+                        ),
+                      ),
+                    ),
+
+                  // Hero Billboard (from user's installed addon!)
+                  if (_selectedCategory == 'All' && hero != null)
+                    _HeroBanner(
+                      item: hero,
+                      onPlay: () => _openDetail(hero),
                       onDetails: () => _openDetail(hero),
                     ),
 
@@ -492,67 +475,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
 
                   // Saved / Watchlist Row
-                  if (_selectedCategory == 'All' && uniqueSaved.isNotEmpty)
-                    _MediaRow(title: 'My Watchlist', items: uniqueSaved, onTap: _openDetail),
+                  if (_selectedCategory == 'All' && savedItems.isNotEmpty)
+                    _MediaRow(title: 'My Watchlist', items: savedItems, onTap: _openDetail),
 
-                  // Error banner if offline
-                  if (_homeError != null && !_loadingHome)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF3F1D1D),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.wifi_off, color: Colors.redAccent, size: 20),
-                            const SizedBox(width: 10),
-                            Expanded(child: Text(_homeError!, style: const TextStyle(fontSize: 12))),
-                            TextButton(onPressed: _loadOnlineCategories, child: const Text('Retry')),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                  // Real Addon Catalog Rows (1 row per catalog/provider!)
+                  // Every catalog row from the user's installed addon(s)!
                   ...addonRows.entries.map((entry) => _MediaRow(title: entry.key, items: entry.value, onTap: _openDetail)),
-
-                  if (filteredDemos.isNotEmpty)
-                    _MediaRow(title: 'Open Cinema (Instant libmpv)', items: filteredDemos, onTap: _openDetail),
-
-                  if (filteredFeature.isNotEmpty)
-                    _MediaRow(title: 'Feature Films (HTTPS Cloud)', items: filteredFeature, onTap: _openDetail),
-
-                  if (filteredAnime.isNotEmpty)
-                    _MediaRow(title: 'Trending Anime (AniList)', items: filteredAnime, onTap: _openDetail),
-
-                  if (filteredSciFi.isNotEmpty)
-                    _MediaRow(title: 'Sci-Fi & Horror Classics', items: filteredSciFi, onTap: _openDetail),
-
-                  if (filteredDocs.isNotEmpty)
-                    _MediaRow(title: 'Documentaries', items: filteredDocs, onTap: _openDetail),
-
-                  if (!_loadingHome &&
-                      addonRows.isEmpty &&
-                      filteredDemos.isEmpty &&
-                      filteredFeature.isEmpty &&
-                      filteredSciFi.isEmpty &&
-                      filteredAnime.isEmpty &&
-                      filteredDocs.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Column(
-                        children: [
-                          const Icon(Icons.movie_filter_outlined, size: 48, color: Colors.white30),
-                          const SizedBox(height: 10),
-                          Text('No "$_selectedCategory" titles loaded yet.', style: const TextStyle(color: Colors.white70)),
-                          const SizedBox(height: 10),
-                          FilledButton(onPressed: _refreshAll, child: const Text('Refresh')),
-                        ],
-                      ),
-                    ),
                 ],
               ),
             ),
@@ -567,55 +494,85 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             CircularProgressIndicator(color: Color(0xFFE50914)),
             SizedBox(height: 12),
-            Text('Searching addons, AniList & HTTPS Cloud...', style: TextStyle(color: Colors.white70)),
+            Text('Searching your addons...', style: TextStyle(color: Colors.white70)),
           ],
         ),
       );
     }
+
     if (_searchResults.isEmpty) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text('Koi result nahi mila. Dusra title try karo ya Addons install karo.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)),
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.search_off, size: 46, color: Colors.white30),
+              const SizedBox(height: 10),
+              Text(
+                widget.addons.isEmpty
+                    ? 'Pehle Addons tab me jaake apna addon install karo.'
+                    : 'Is search ke liye koi result nahi mila.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white60),
+              ),
+            ],
+          ),
         ),
       );
     }
-    return GridView.builder(
-      padding: const EdgeInsets.all(14),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        childAspectRatio: 0.62,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 10,
-      ),
-      itemCount: _searchResults.length,
-      itemBuilder: (_, idx) {
-        final item = _searchResults[idx];
-        return GestureDetector(
-          onTap: () => _openDetail(item),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Container(
-                  width: double.infinity,
-                  clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF161624),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: item.poster.isNotEmpty
-                      ? Image.network(item.poster, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _FallbackArt(title: item.title))
-                      : _FallbackArt(title: item.title),
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
-              Text('${item.year ?? ""} • ${item.sourceLabel}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white60)),
-            ],
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: Text('Top Results (${_searchResults.length})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        ),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            childAspectRatio: 0.62,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 10,
           ),
-        );
-      },
+          itemCount: _searchResults.length,
+          itemBuilder: (_, idx) {
+            final item = _searchResults[idx];
+            return GestureDetector(
+              onTap: () => _openDetail(item),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Container(
+                      width: double.infinity,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF161624),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: item.poster.isNotEmpty
+                          ? Image.network(item.poster, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _FallbackArt(title: item.title))
+                          : _FallbackArt(title: item.title),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  Text('${item.year ?? ""} • ${item.type == "series" ? "Series" : "Movie"}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white60)),
+                ],
+              ),
+            );
+          },
+        ),
+        if (_relatedResults.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _MediaRow(title: 'More Like This (Related)', items: _relatedResults, onTap: _openDetail),
+        ],
+      ],
     );
   }
 }

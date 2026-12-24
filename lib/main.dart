@@ -69,6 +69,7 @@ class _RootShellState extends State<RootShell> {
   bool _streamingMode = false;
   bool _syncing = false;
   List<InstalledAddon> _addons = [];
+  List<CloudRepository> _repositories = [];
   List<MediaItem> _addonItems = [];
 
   @override
@@ -80,12 +81,14 @@ class _RootShellState extends State<RootShell> {
   Future<void> _bootstrap() async {
     final mode = await _storage.loadStreamingMode();
     final addons = await _storage.loadAddons();
+    final repos = await _storage.loadRepos();
     if (!mounted) return;
     setState(() {
       _streamingMode = mode;
       _addons = addons;
+      _repositories = repos;
     });
-    if (addons.isNotEmpty) {
+    if (addons.isNotEmpty || repos.isNotEmpty) {
       await _syncAllAddons();
     }
   }
@@ -94,6 +97,8 @@ class _RootShellState extends State<RootShell> {
     if (_syncing) return;
     setState(() => _syncing = true);
     final items = <MediaItem>[];
+
+    // 1. Sync Stremio / direct manifest.json addons
     for (final addon in _addons.where((a) => a.enabled)) {
       try {
         if (addon.isLocal && addon.rawJson != null) {
@@ -110,6 +115,17 @@ class _RootShellState extends State<RootShell> {
         }
       } catch (_) {}
     }
+
+    // 2. Sync installed JSON provider plugins from enabled Cloud Repositories
+    for (final repo in _repositories.where((r) => r.enabled)) {
+      for (final plugin in repo.plugins.where((p) => p.installed && p.isJsonProvider)) {
+        try {
+          final list = await _addonService.fetchJsonProviderCatalog(plugin);
+          items.addAll(list);
+        } catch (_) {}
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       _addonItems = items;
@@ -172,6 +188,82 @@ class _RootShellState extends State<RootShell> {
     });
   }
 
+  Future<void> _addRepository(String url) async {
+    final repo = await _addonService.fetchCloudRepository(url);
+    final filtered = _repositories.where((r) => r.url != repo.url).toList()..insert(0, repo);
+    await _storage.saveRepos(filtered);
+    if (!mounted) return;
+    setState(() => _repositories = filtered);
+  }
+
+  Future<void> _addRawRepository(String rawJson) async {
+    final decoded = jsonDecode(rawJson);
+    final sourceUrl = 'local-repo://${DateTime.now().millisecondsSinceEpoch}';
+    final repo = await _addonService.parseCloudRepository(decoded, sourceUrl: sourceUrl);
+    final next = [repo, ..._repositories];
+    await _storage.saveRepos(next);
+    if (!mounted) return;
+    setState(() => _repositories = next);
+  }
+
+  Future<void> _syncRepository(String repoId) async {
+    final idx = _repositories.indexWhere((r) => r.id == repoId);
+    if (idx == -1) return;
+    final current = _repositories[idx];
+    if (current.url.startsWith('local-repo://')) return;
+
+    try {
+      final fresh = await _addonService.fetchCloudRepository(current.url);
+      final installedSet = current.plugins.where((p) => p.installed).map((p) => p.internalName).toSet();
+      final mergedPlugins = fresh.plugins
+          .map((p) => p.copyWith(installed: installedSet.contains(p.internalName)))
+          .toList();
+      final updated = fresh.copyWith(plugins: mergedPlugins, enabled: current.enabled, clearError: true);
+      final next = [..._repositories];
+      next[idx] = updated;
+      await _storage.saveRepos(next);
+      if (!mounted) return;
+      setState(() => _repositories = next);
+      await _syncAllAddons();
+    } catch (e) {
+      final next = [..._repositories];
+      next[idx] = current.copyWith(lastError: e.toString());
+      await _storage.saveRepos(next);
+      if (!mounted) return;
+      setState(() => _repositories = next);
+    }
+  }
+
+  Future<void> _toggleRepository(String repoId) async {
+    final next = _repositories.map((r) => r.id == repoId ? r.copyWith(enabled: !r.enabled) : r).toList();
+    await _storage.saveRepos(next);
+    if (!mounted) return;
+    setState(() => _repositories = next);
+    await _syncAllAddons();
+  }
+
+  Future<void> _removeRepository(String repoId) async {
+    final next = _repositories.where((r) => r.id != repoId).toList();
+    await _storage.saveRepos(next);
+    if (!mounted) return;
+    setState(() => _repositories = next);
+    await _syncAllAddons();
+  }
+
+  Future<void> _toggleRepoPlugin(String repoId, String pluginInternalName) async {
+    final next = _repositories.map((r) {
+      if (r.id != repoId) return r;
+      final updatedPlugins = r.plugins
+          .map((p) => p.internalName == pluginInternalName ? p.copyWith(installed: !p.installed) : p)
+          .toList();
+      return r.copyWith(plugins: updatedPlugins);
+    }).toList();
+    await _storage.saveRepos(next);
+    if (!mounted) return;
+    setState(() => _repositories = next);
+    await _syncAllAddons();
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -190,6 +282,7 @@ class _RootShellState extends State<RootShell> {
       ),
       AddonsScreen(
         addons: _addons,
+        repositories: _repositories,
         streamingMode: _streamingMode,
         syncing: _syncing,
         onToggleStreamingMode: _toggleStreamingMode,
@@ -198,6 +291,12 @@ class _RootShellState extends State<RootShell> {
         onSyncAll: _syncAllAddons,
         onToggleAddon: _toggleAddon,
         onRemoveAddon: _removeAddon,
+        onAddRepository: _addRepository,
+        onAddRawRepository: _addRawRepository,
+        onSyncRepository: _syncRepository,
+        onToggleRepository: _toggleRepository,
+        onRemoveRepository: _removeRepository,
+        onToggleRepoPlugin: _toggleRepoPlugin,
       ),
       DirectScreen(storage: _storage),
     ];

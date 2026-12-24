@@ -4,8 +4,29 @@ import '../models/models.dart';
 
 class StorageService {
   static const _kAddons = 'watch_all_addons_v1';
+  static const _kRepos = 'watch_all_cloud_repos_v1';
   static const _kStreamingMode = 'watch_all_streaming_mode_v1';
   static const _kDirectHistory = 'watch_all_direct_history_v1';
+
+  Future<List<CloudRepository>> loadRepos() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kRepos);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(CloudRepository.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveRepos(List<CloudRepository> repos) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kRepos, jsonEncode(repos.map((r) => r.toJson()).toList()));
+  }
 
   Future<List<InstalledAddon>> loadAddons() async {
     final prefs = await SharedPreferences.getInstance();

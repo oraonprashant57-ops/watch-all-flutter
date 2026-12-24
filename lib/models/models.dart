@@ -192,3 +192,178 @@ class InstalledAddon {
         rawJson: json['rawJson']?.toString(),
       );
 }
+
+class RepoPlugin {
+  final String internalName;
+  final String name;
+  final String description;
+  final String url; // .cs3 download URL or JSON catalogUrl
+  final String iconUrl;
+  final int version;
+  final String language;
+  final List<String> tvTypes;
+  final int status; // 0: Down, 1: Ok, 2: Slow, 3: Beta
+  final List<String> authors;
+  final bool isJsonProvider;
+  final bool installed;
+
+  const RepoPlugin({
+    required this.internalName,
+    required this.name,
+    this.description = '',
+    this.url = '',
+    this.iconUrl = '',
+    this.version = 1,
+    this.language = 'en',
+    this.tvTypes = const [],
+    this.status = 1,
+    this.authors = const [],
+    this.isJsonProvider = false,
+    this.installed = false,
+  });
+
+  String get statusLabel => switch (status) {
+        1 => 'OK',
+        2 => 'SLOW',
+        3 => 'BETA',
+        _ => 'DOWN',
+      };
+
+  RepoPlugin copyWith({bool? installed}) => RepoPlugin(
+        internalName: internalName,
+        name: name,
+        description: description,
+        url: url,
+        iconUrl: iconUrl,
+        version: version,
+        language: language,
+        tvTypes: tvTypes,
+        status: status,
+        authors: authors,
+        isJsonProvider: isJsonProvider,
+        installed: installed ?? this.installed,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'internalName': internalName,
+        'name': name,
+        'description': description,
+        'url': url,
+        'iconUrl': iconUrl,
+        'version': version,
+        'language': language,
+        'tvTypes': tvTypes,
+        'status': status,
+        'authors': authors,
+        'isJsonProvider': isJsonProvider,
+        'installed': installed,
+      };
+
+  factory RepoPlugin.fromJson(Map<String, dynamic> json) => RepoPlugin(
+        internalName: (json['internalName'] ?? json['id'] ?? json['name'] ?? '').toString(),
+        name: (json['name'] ?? json['internalName'] ?? 'Plugin').toString(),
+        description: (json['description'] ?? '').toString(),
+        url: (json['url'] ?? json['catalogUrl'] ?? '').toString(),
+        iconUrl: (json['iconUrl'] ?? '').toString(),
+        version: int.tryParse('${json['version'] ?? 1}') ?? 1,
+        language: (json['language'] ?? 'en').toString(),
+        tvTypes: json['tvTypes'] is List
+            ? (json['tvTypes'] as List).map((e) => e.toString()).toList()
+            : const [],
+        status: int.tryParse('${json['status'] ?? 1}') ?? 1,
+        authors: json['authors'] is List
+            ? (json['authors'] as List).map((e) => e.toString()).toList()
+            : const [],
+        isJsonProvider: json['isJsonProvider'] == true ||
+            (json['catalogUrl'] != null && json['catalogUrl'].toString().startsWith('http')),
+        installed: json['installed'] == true,
+      );
+}
+
+class CloudRepository {
+  final String id;
+  final String name;
+  final String url;
+  final String description;
+  final int manifestVersion;
+  final String kind; // 'CS3 REPO' | 'JSON REPO'
+  final List<String> pluginLists;
+  final List<RepoPlugin> plugins;
+  final bool enabled;
+  final String? lastSyncedAt;
+  final String? lastError;
+
+  const CloudRepository({
+    required this.id,
+    required this.name,
+    required this.url,
+    this.description = '',
+    this.manifestVersion = 1,
+    this.kind = 'CS3 REPO',
+    this.pluginLists = const [],
+    this.plugins = const [],
+    this.enabled = true,
+    this.lastSyncedAt,
+    this.lastError,
+  });
+
+  int get installedCount => plugins.where((p) => p.installed).length;
+
+  CloudRepository copyWith({
+    String? name,
+    String? description,
+    List<RepoPlugin>? plugins,
+    bool? enabled,
+    String? lastSyncedAt,
+    String? lastError,
+    bool clearError = false,
+  }) =>
+      CloudRepository(
+        id: id,
+        name: name ?? this.name,
+        url: url,
+        description: description ?? this.description,
+        manifestVersion: manifestVersion,
+        kind: kind,
+        pluginLists: pluginLists,
+        plugins: plugins ?? this.plugins,
+        enabled: enabled ?? this.enabled,
+        lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+        lastError: clearError ? null : (lastError ?? this.lastError),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'url': url,
+        'description': description,
+        'manifestVersion': manifestVersion,
+        'kind': kind,
+        'pluginLists': pluginLists,
+        'plugins': plugins.map((p) => p.toJson()).toList(),
+        'enabled': enabled,
+        'lastSyncedAt': lastSyncedAt,
+        'lastError': lastError,
+      };
+
+  factory CloudRepository.fromJson(Map<String, dynamic> json) => CloudRepository(
+        id: (json['id'] ?? '').toString(),
+        name: (json['name'] ?? 'Repository').toString(),
+        url: (json['url'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        manifestVersion: int.tryParse('${json['manifestVersion'] ?? 1}') ?? 1,
+        kind: (json['kind'] ?? 'CS3 REPO').toString(),
+        pluginLists: json['pluginLists'] is List
+            ? (json['pluginLists'] as List).map((e) => e.toString()).toList()
+            : const [],
+        plugins: json['plugins'] is List
+            ? (json['plugins'] as List)
+                .whereType<Map<String, dynamic>>()
+                .map(RepoPlugin.fromJson)
+                .toList()
+            : const [],
+        enabled: json['enabled'] != false,
+        lastSyncedAt: json['lastSyncedAt']?.toString(),
+        lastError: json['lastError']?.toString(),
+      );
+}
